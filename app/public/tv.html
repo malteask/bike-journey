@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bike Journey TV</title>
+<link rel="stylesheet" href="/vendor/maplibre/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+<style>
+  html, body { height: 100%; overflow: hidden; background: #0b1418; }
+  .tv { position: relative; height: 100vh; }
+  .tv #map { position: absolute; inset: 0 0 11vh 0; }
+  /* Chromecast: opaque boxes on their own compositing layer, otherwise they flicker over the WebGL map */
+  .tv .hud { width: 34vw; top: 2vh; padding: 1.4vh 1.6vw; border-radius: 2.2vh; background: #0e1216; box-shadow: none; transform: translate3d(-50%,0,0); will-change: transform; }
+  .tv .hud .big { font-size: 9vh; } .tv .hud .big2, .tv .hud .big3 { font-size: 5.5vh; } .tv .hud .unit { font-size: 2.2vh; }
+  .tv .hud-top, .tv .hud-sub .muted { font-size: 1.7vh; } .tv .hud-sub b { font-size: 1.9vh; } .tv .hud-right .mid { font-size: 2.2vh; }
+  .tv .zonetrack { height: .9vh; margin: .8vh 0; } .tv .zonetrack .zdot { width: 1.9vh; height: 1.9vh; }
+  .tv .pill { font-size: 1.8vh; padding: .7vh 1.2vw; background: #0e1216; box-shadow: none; transform: translateZ(0); will-change: transform; }
+  .tv .pill.next { bottom: 12.5vh !important; left: 1.5vw !important; }
+  .tv .elevstrip { height: 11vh; }
+  .who { position: absolute; left: 1.5vw; top: 2vh; z-index: 600; font-size: 2vh; font-weight: 800; background: #0e1216; border-radius: 1.4vh; padding: .7vh 1vw; transform: translateZ(0); will-change: transform; }
+  .idle { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; gap: 2vh; text-align: center; }
+  .idle h1 { font-size: 6vh; } .idle table { width: min(900px, 80vw); font-size: 2.6vh; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="/vendor/maplibre/maplibre-gl.js"></script>
+<script src="avatar.js"></script>
+<script src="livemap.js"></script>
+<script src="coach.js"></script>
+<script>
+(() => {
+  const key = new URLSearchParams(location.search).get('key'), bike = new URLSearchParams(location.search).get('bike');   // a bike: show its ride first
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const km = m => (m / 1000).toFixed(m < 100000 ? 1 : 0);
+  const clock = s => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+  const ZCOL = ['#8aa4b8', '#3ccf7a', '#ffc23d', '#ff8a3d', '#ff4d4d'];
+  const root = document.getElementById('root');
+  let mode = null, lm = null, coach = null, route = null, rider, lastDone = 0, maxHr = 190, lastNotice;
+
+  async function idle() {
+    if (mode === 'idle') return; mode = 'idle';
+    rider && rider.stop(); rider = null; lm && lm.remove(); lm = null; route = null; coach = null;
+    const rows = await (await fetch('/api/tv/scoreboard?key=' + encodeURIComponent(key))).json();
+    root.innerHTML = `<div class="idle"><img src="icon.svg" width="110"><h1>Bike Journey</h1><p class="muted" style="font-size:3vh">Open ${esc(window._host || location.host)} on your phone and press <b>Start now</b></p>
+      <h2 style="font-size:3.4vh">Last 7 days</h2><table>${rows.map((r, i) => `<tr><td>${i + 1}</td><td><span class="chip" style="font-size:2.4vh">${BJAvatar.riderSVG(r.avatar, 0.8, 0, 60)}${esc(r.name)}</span></td>
+      <td class="num">${km(r.distance_m)} km</td><td class="num">${Math.round(r.energy_j / 1000)} kJ</td></tr>`).join('')}</table></div>`;
+  }
+  let shownKey = null;
+  async function riding(s) {
+    const k = s.bike ? s.bike.id + ':' + s.user.id + ':' + s.ride_id : 'x';
+    if (mode === 'ride' && k !== shownKey) { rider && rider.stop(); rider = null; lm && lm.remove(); lm = null; route = null; coach = null; mode = null; }   // another ride: rebuild
+    shownKey = k;
+    if (mode !== 'ride') {
+      mode = 'ride';
+      root.innerHTML = `<div class="tv"><div id="map"></div>
+        <div class="who" id="who"></div>
+        <div class="hud"><div class="row hud-top"><span>🕑 <b id="T"></b></span><span class="spacer"></span><span id="J"></span></div>
+          <div class="hud-main"><div><span class="big" id="H">–</span><span class="unit">bpm</span></div>
+          <div class="hud-right"><div class="mid"><span id="C">–</span> rpm</div><div><span class="big2" id="P">–</span><span class="unit">W</span></div></div></div>
+          <div class="zonetrack"><div class="zband" id="zb"></div><div class="zdot" id="zd"></div></div>
+          <div class="hud-sub"><b id="Z"></b><div class="muted" id="SUB"></div></div></div>
+        <div class="pill wind hidden" id="wind"></div><div class="pill next" id="next"></div>
+        <canvas class="elevstrip" id="strip"></canvas></div>`;
+      coach = BJCoach(document.querySelector('.tv'));
+      window._riderEl = document.createElement('div'); window._riderEl.className = 'riderback-marker';
+      rider = BJAvatar.AnimatedRiderBack(window._riderEl, s.user.avatar, Math.round(window.innerHeight * 0.13));
+    }
+    const set = (id, v) => { const e = document.getElementById(id); v = String(v); if (e.textContent !== v) e.textContent = v; };
+    const setHtml = (e, v) => { if (e._h !== v) { e._h = v; e.innerHTML = v; } };
+    set('who', s.user.name); set('P', s.power ?? '–'); set('H', s.hr ?? '–'); set('C', s.cadence ?? '–'); set('T', clock(s.moving_s));
+    const z = s.hr_zone_now;
+    set('Z', `${z != null ? 'Z' + (z + 1) : 'No heart rate'} · ${s.mode === 'hr' && s.hr && s.target ? (s.hr < s.target - 3 ? 'Ramping up' : s.hr > s.target + 3 ? 'Easing off' : 'In the zone') : { sim: 'Hills', erg: 'Fixed power', hr: 'Heart rate', free: 'Free ride' }[s.mode]}`);
+    set('SUB', `${s.ride_km.toFixed(1)} km · ${s.speed_kmh.toFixed(0)} km/h · ${Math.round(s.energy_kj)} kJ · ↑ ${Math.round(s.ascent_m)} m`);
+    if (s.hr && s.hr_zone_now != null) { maxHr = Math.round(s.hr / ([0.55, 0.65, 0.75, 0.85, 0.95][z])) || maxHr; }
+    const frac = s.hr ? Math.max(0, Math.min(1, (s.hr / maxHr - 0.5) / 0.5)) : 0;
+    const zd = document.getElementById('zd'); const zl = (frac * 100).toFixed(1) + '%'; if (zd.style.left !== zl) zd.style.left = zl; zd.style.background = z != null ? ZCOL[z] : '#93a4b1';
+    const tz = s.mode === 'hr' ? 1 : z != null ? z : 1, zb = document.getElementById('zb'); if (zb._tz !== tz) { zb._tz = tz; zb.style.left = tz * 20 + '%'; zb.style.width = '20%'; zb.style.background = ZCOL[tz]; }
+    rider.update({ cadence: s.cadence || 0, speed: s.speed_kmh, avatar: s.user.avatar });
+    const w = s.weather, wind = document.getElementById('wind');
+    if (w && Math.abs(w.headwind_ms) > 0.5) { wind.classList.remove('hidden'); setHtml(wind, `${w.headwind_ms > 0 ? '↙' : '↗'} <b>${Math.round(Math.abs(w.headwind_ms) * 3.6)} km/h</b> <span class="muted">${w.headwind_ms > 0 ? 'headwind' : 'tailwind'}</span> · ${w.temp.toFixed(0)} °C`); } else wind.classList.add('hidden');
+    const j = s.journey;
+    set('J', j ? `km ${km(j.distance_m)} · ${km(j.total_m - j.distance_m)} km to go` : 'Free ride');
+    const nx = document.getElementById('next');
+    const nstop = s.next_stop ? `next: <b>${esc(s.next_stop.name)}</b> in ${s.next_stop.km.toFixed(s.next_stop.km < 10 ? 1 : 0)} km` : '';
+    setHtml(nx, s.ferry ? '⛴️ On the ferry' + (nstop ? ' · ' + nstop : '') : nstop); nx.classList.toggle('hidden', !j || !(s.ferry || nstop));
+    if (!j) return;
+    if (!lm || !route || route.id !== j.route_id) {
+      lm && lm.remove();
+      const el = document.getElementById('map');
+      const mp = s.user.map || {};
+      lm = BJLiveMap(el, { colors: mp, center: [s.pos.lon, s.pos.lat], zoom: (mp.zoom || 16.6) + 0.2, pitch: mp.pitch ?? 30, zoomButtons: false, pinSize: 90, riderY: () => el.clientHeight - window.innerHeight * 0.08 });
+      route = { id: j.route_id };
+      const r = await (await fetch(`/api/tv/route/${j.route_id}?key=${encodeURIComponent(key)}`)).json();
+      route = r; lm.setRoute(r); lm.setRider(window._riderEl, s.pos); coach && coach.setRoute(r, j.distance_m);
+      lm.setOthers(r.riders.filter(x => x.user_id !== s.user.id).map(x => ({ avatar: x.avatar, lat: x.pos.lat, lon: x.pos.lon, label: `${esc(x.name)} · ${km(x.distance_m)} km` })));
+    }
+    lm.update(j.distance_m, s.pos, j.covered);
+    if (coach && route.points) coach.update(j.distance_m, s.speed_kmh);
+    if (s.notice && s.notice.id !== lastNotice) {   // scoreboard: "X takes the lead!"
+      if (lastNotice !== undefined && coach && Date.now() - s.notice.id < 60000) coach.announce(BJCoach.leadHtml({ ...s.notice, name: s.user.name }, false, esc));
+      lastNotice = s.notice.id;
+    } else if (lastNotice === undefined) lastNotice = null;
+    if (route.points && Date.now() - lastDone > 1000) { lastDone = Date.now(); strip(j.distance_m, s.grade); }
+  }
+  function strip(d, grade) {
+    const c = document.getElementById('strip'); if (!c || !route.points) return;
+    const W = c.clientWidth, H = c.clientHeight; c.width = W; c.height = H;
+    const ctx = c.getContext('2d'), pts = route.points, S = route.step || 30;
+    const from = Math.max(0, d - 2000), to = Math.min(route.distance_m, from + 12000), i0 = Math.floor(from / S), i1 = Math.min(pts.length - 1, Math.ceil(to / S));
+    let lo = Infinity, hi = -Infinity; for (let i = i0; i <= i1; i++) { lo = Math.min(lo, pts[i][2]); hi = Math.max(hi, pts[i][2]); } hi = Math.max(hi, lo + 40);
+    const x = dd => (dd - from) / (to - from) * W, y = e => H - 8 - (e - lo) / (hi - lo) * (H - 44);
+    const px = x(d), ip = Math.min(i1, Math.floor(d / S));
+    ctx.beginPath(); ctx.moveTo(x(i0 * S), H); for (let i = i0; i <= ip; i++) ctx.lineTo(x(i * S), y(pts[i][2])); ctx.lineTo(px, H); ctx.closePath(); ctx.fillStyle = 'rgba(60,207,122,.25)'; ctx.fill();
+    ctx.beginPath(); for (let i = i0; i <= ip; i++) ctx[i === i0 ? 'moveTo' : 'lineTo'](x(i * S), y(pts[i][2])); ctx.strokeStyle = '#3ccf7a'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.beginPath(); for (let i = ip; i <= i1; i++) ctx[i === ip ? 'moveTo' : 'lineTo'](x(i * S), y(pts[i][2])); ctx.strokeStyle = '#93a4b1'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.strokeStyle = '#2bb3ff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(px, 30); ctx.lineTo(px, H); ctx.stroke();
+    ctx.fillStyle = '#2bb3ff'; ctx.beginPath(); ctx.arc(px, y(pts[ip][2]), 7, 0, 7); ctx.fill();
+    ctx.fillStyle = '#e8eef2'; ctx.font = `600 ${Math.round(H * 0.16)}px system-ui`; ctx.fillText(`${grade >= 0.5 ? '↗' : grade <= -0.5 ? '↘' : '→'} ${Math.abs(grade).toFixed(0)}%`, px + 10, H * 0.2);
+  }
+  function connect() {
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?tv=${encodeURIComponent(key)}${bike ? '&bike=' + encodeURIComponent(bike) : ''}`);
+    ws.onmessage = e => { const l = JSON.parse(e.data); l.session ? riding(l.session) : idle(); };
+    ws.onclose = () => setTimeout(connect, 3000);
+  }
+  fetch('/api/auth').then(r => r.json()).then(a => { try { window._host = new URL(a.base).host; } catch {} }).catch(() => {});
+  connect();
+})();
+</script>
+</body>
+</html>

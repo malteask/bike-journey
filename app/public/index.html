@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bike Journey</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/vendor/maplibre/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="hdr" class="hidden">
+  <a class="logo" href="#home" style="text-decoration:none;color:inherit"><img src="icon.svg" width="26" height="26" alt="">Bike <span>Journey</span></a>
+  <nav>
+    <a href="#home" data-v="home">My journeys</a>
+    <a href="#ride" data-v="ride">Live <span id="liveDot" class="livedot hidden"></span></a>
+    <a href="#scoreboard" data-v="scoreboard">Scoreboard</a>
+    <a href="#stats" data-v="stats">My stats</a>
+    <a href="#profile" data-v="profile">Profile</a>
+    <a href="#admin" data-v="admin" id="navAdmin" class="hidden">Admin</a>
+  </nav>
+  <div class="me"><button id="meName" class="mebtn" title="Switch rider / profile"></button><div id="meMenu" class="memenu hidden"></div></div>
+</header>
+<main id="main"></main>
+<div id="modal"></div>
+<script src="/vendor/leaflet/leaflet.js"></script>
+<script src="/vendor/maplibre/maplibre-gl.js"></script>
+<script src="/vendor/chart/chart.umd.js"></script>
+<script src="avatar.js"></script>
+<script src="livemap.js"></script>
+<script src="coach.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

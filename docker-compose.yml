@@ -1,0 +1,58 @@
+# Bike Journey – everything on one machine.
+#   cp .env.example .env   (fill in at least DB_PASSWORD, DB_ROOT_PASSWORD, SESSION_SECRET, TV_KEY)
+#   docker compose up -d                      app + database (trainer bridge runs elsewhere, e.g. a Raspberry Pi)
+#   docker compose --profile bridge up -d     + the bridge on this machine (ANT+ stick and/or Bluetooth here)
+#   docker compose --profile routing up -d    + a local BRouter routing server (see README: download segments first)
+#
+# The app uses host networking: Chromecast discovery (mDNS) and reaching the bridge/MQTT on other VLANs need it.
+services:
+  db:
+    image: mariadb:11.8
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: ${DB_NAME:-bike_journey}
+      MARIADB_USER: ${DB_USER:-bike_journey}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}
+    volumes:
+      - ./data/mariadb:/var/lib/mysql
+    ports:
+      - "127.0.0.1:${DB_PORT:-3306}:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      retries: 10
+
+  app:
+    build: ./app
+    restart: unless-stopped
+    network_mode: host
+    env_file: .env
+    environment:
+      DB_HOST: 127.0.0.1
+    depends_on:
+      db:
+        condition: service_healthy
+
+  bridge:
+    profiles: ["bridge"]
+    build: ./bridge
+    restart: unless-stopped
+    network_mode: host
+    env_file: .env
+    # USB for the ANT+ stick, D-Bus for the host's Bluetooth (BlueZ must run on the host)
+    privileged: true
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+      - /run/dbus:/run/dbus:ro
+
+  brouter:
+    profiles: ["routing"]
+    image: eclipse-temurin:21-jre
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./data/brouter:/data
+    command: >
+      java -Xmx${BROUTER_MEMORY:-3000M} -Xms256M -Xmn8M -DmaxRunningTime=600
+      -cp /data/brouter.jar btools.server.RouteServer /data/segments4 /data/profiles /data/customprofiles 17777 2 127.0.0.1

@@ -1,0 +1,18 @@
+# systemd unit for running the bridge on a Raspberry Pi (or any Linux box) without Docker.
+# Install: copy bike_bridge.py + ble.py to /home/pi/bike, create a venv with requirements.txt, then
+#   sudo cp bike-bridge.service /etc/systemd/system/ && sudo systemctl enable --now bike-bridge
+[Unit]
+Description=Bike Journey bridge (ANT+ / Bluetooth trainer + heart rate <-> WebSocket)
+After=network-online.target bluetooth.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/bike
+ExecStart=/home/pi/bike/venv/bin/python /home/pi/bike/bike_bridge.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+.env
+data/
+node_modules/
+__pycache__/
+*.pyc
+shots/
+*.log
+.DS_Store
+bridge/bridge_config.json
