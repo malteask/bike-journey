@@ -459,12 +459,13 @@ async function main() {
     ble_trainer: b.ble_trainer === undefined ? cur.ble_trainer ?? null : (String(b.ble_trainer || '').slice(0, 64) || null),
     ble_hr: b.ble_hr === undefined ? cur.ble_hr ?? null : (String(b.ble_hr || '').slice(0, 64) || null),
     hr_topic: b.hr_topic === undefined ? cur.hr_topic ?? null : (String(b.hr_topic || '').trim().slice(0, 255) || null),
+    cadence: b.cadence === undefined ? cur.cadence ?? null : (/^(ant:(121|122):\d+|ble:[0-9A-Fa-f:-]{6,40})$/.test(String(b.cadence || '')) ? String(b.cadence) : null),
   });
   app.post('/api/admin/bikes', auth, adminOnly, wrap(async (req, res) => {
     const b = cleanBike(req.body || {});
     const n = (await db.one('SELECT COUNT(*) n FROM bikes')).n;
-    const r = await db.q('INSERT INTO bikes (name, bridge_url, ant_fe, ant_hr, ble_trainer, ble_hr, hr_topic, sort) VALUES (?,?,?,?,?,?,?,?)',
-      [b.name, b.bridge_url, b.ant_fe, b.ant_hr, b.ble_trainer, b.ble_hr, b.hr_topic, n]);
+    const r = await db.q('INSERT INTO bikes (name, bridge_url, ant_fe, ant_hr, ble_trainer, ble_hr, hr_topic, cadence, sort) VALUES (?,?,?,?,?,?,?,?,?)',
+      [b.name, b.bridge_url, b.ant_fe, b.ant_hr, b.ble_trainer, b.ble_hr, b.hr_topic, b.cadence, n]);
     await db.q("UPDATE bikes SET bridge_key=? WHERE id=?", ['bike' + r.insertId, r.insertId]);
     await reloadBikes(); log(`admin ${req.user.username} added bike ${b.name}`);
     res.json({ id: r.insertId });
@@ -472,8 +473,8 @@ async function main() {
   app.put('/api/admin/bikes/:id', auth, adminOnly, wrap(async (req, res) => {
     const cur = await bikeRow(+req.params.id); if (!cur) throw new Error('Unknown bike');
     const b = cleanBike(req.body || {}, cur);
-    await db.q('UPDATE bikes SET name=?, bridge_url=?, ant_fe=?, ant_hr=?, ble_trainer=?, ble_hr=?, hr_topic=? WHERE id=?',
-      [b.name, b.bridge_url, b.ant_fe, b.ant_hr, b.ble_trainer, b.ble_hr, b.hr_topic, cur.id]);
+    await db.q('UPDATE bikes SET name=?, bridge_url=?, ant_fe=?, ant_hr=?, ble_trainer=?, ble_hr=?, hr_topic=?, cadence=? WHERE id=?',
+      [b.name, b.bridge_url, b.ant_fe, b.ant_hr, b.ble_trainer, b.ble_hr, b.hr_topic, b.cadence, cur.id]);
     await reloadBikes(); res.json({ ok: true });
   }));
   app.delete('/api/admin/bikes/:id', auth, adminOnly, wrap(async (req, res) => {

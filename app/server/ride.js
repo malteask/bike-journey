@@ -109,9 +109,9 @@ class RideEngine {
   async pushConfig(url) {
     const br = this.bridges.get(url); if (!br || !br.connected) return;
     const bikes = this.bikes.filter(b => b.bridge_url === url && b.bridge_key !== 'default-legacy');
-    if (!bikes.length || bikes.every(b => b.bridge_key === 'default' && !b.ant_fe && !b.ant_hr && !b.ble_trainer && !b.ble_hr)) return;   // nothing assigned: leave the bridge as it is
+    if (!bikes.length || bikes.every(b => b.bridge_key === 'default' && !b.ant_fe && !b.ant_hr && !b.ble_trainer && !b.ble_hr && !b.cadence)) return;   // nothing assigned: leave the bridge as it is
     await br.request({ cmd: 'configure', bikes: bikes.map(b => ({ id: b.bridge_key, fe: b.ant_fe || 0, hr: b.ant_hr || 0,
-      ble_trainer: b.ble_trainer || (bikes.length > 1 ? 'off' : 'auto'), ble_hr: b.ble_hr || (bikes.length > 1 ? 'off' : 'auto') })) }, 10000);
+      ble_trainer: b.ble_trainer || (bikes.length > 1 ? 'off' : 'auto'), ble_hr: b.ble_hr || (bikes.length > 1 ? 'off' : 'auto'), cad: b.cadence || null })) }, 10000);
   }
   bikeById(id) { return this.bikes.find(b => b.id === +id) || null; }
   bridgeOf(bike) { return bike && this.bridges.get(bike.bridge_url); }
@@ -125,6 +125,7 @@ class RideEngine {
     const d = this.dataOf(bike), br = this.bridgeOf(bike), s = this.sessions.get(bike.id);
     return { id: bike.id, name: bike.name, bridge: !!(br && br.connected), trainer: !!(d && d.trainer.connected), hr_ant: !!(d && d.hr.connected),
       hr_mqtt: bike.hr_topic ? this.getHr(bike.hr_topic) : null, trainer_device: d && d.trainer.device, hr_device: d && d.hr.device,
+      cadence_sensor: bike.cadence ? !!(d && d.cadence && d.cadence.connected) : null, cadence_rpm: d && d.cadence ? d.cadence.rpm : null,
       rider: s ? { id: s.user.id, name: s.user.name } : null };
   }
 
@@ -279,7 +280,9 @@ class RideEngine {
     const b = this.dataOf(s.bike);
     const tr = b && b.trainer.connected ? b.trainer : null;
     const p = tr && tr.power != null ? tr.power : 0;
-    s.power = p; s.cadence = tr ? tr.cadence : null;
+    s.power = p;
+    const cad = b && b.cadence && b.cadence.connected ? b.cadence.rpm : null;   // a cadence sensor wins over the trainer's estimate
+    s.cadence = cad != null ? cad : (tr ? tr.cadence : null); s.cadSrc = cad != null ? 'sensor' : (tr ? 'trainer' : null);
 
     // heart rate: per-user preference; auto = ANT+/Bluetooth via the bridge first, then MQTT (e.g. ESPHome strap)
     const ant = b && b.hr.connected ? b.hr.bpm : null, ble = s.bike.hr_topic ? this.getHr(s.bike.hr_topic) : null;

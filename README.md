@@ -54,6 +54,8 @@ Self-hosted, no subscription, built for a home server.
     Tested with a Tacx Bushido Smart.
   - **Bluetooth LE** (optional): **FTMS** trainers (read + control), **Cycling Power** trainers (read only),
     heart-rate straps. Needs BlueZ on the host.
+  - **Cadence sensor** (optional, per bike): ANT+ cadence or speed/cadence sensors and Bluetooth CSC sensors –
+    used instead of the trainer's own cadence. Pick it on the Admin page after a scan.
 - **tools/** – small hardware test scripts (scan ANT+, read heart rate, test resistance control).
 
 ## Hardware

@@ -16,6 +16,7 @@ log = logging.getLogger("bike-bridge.ble")
 HR_SVC, HR_MEAS = "0000180d-0000-1000-8000-00805f9b34fb", "00002a37-0000-1000-8000-00805f9b34fb"
 FTMS_SVC, FTMS_BIKE, FTMS_CP = "00001826-0000-1000-8000-00805f9b34fb", "00002ad2-0000-1000-8000-00805f9b34fb", "00002ad9-0000-1000-8000-00805f9b34fb"
 CPS_SVC, CPS_MEAS = "00001818-0000-1000-8000-00805f9b34fb", "00002a63-0000-1000-8000-00805f9b34fb"
+CSC_SVC, CSC_MEAS = "00001816-0000-1000-8000-00805f9b34fb", "00002a5b-0000-1000-8000-00805f9b34fb"
 
 try:
     from bleak import BleakClient, BleakScanner
@@ -62,16 +63,17 @@ class CpsCadence:
 
 
 class Ble:
-    def __init__(self, bike, hr_mode=None, tr_mode=None):
+    def __init__(self, bike, hr_mode=None, tr_mode=None, cad_mode="off"):
         self.b = bike   # a Bike: has .state, .wind, .id
         self.hr_mode = (hr_mode if hr_mode is not None else os.environ.get("BLE_HR", "auto")).strip()
         self.tr_mode = (tr_mode if tr_mode is not None else os.environ.get("BLE_TRAINER", "auto")).strip()
+        self.cad_mode = (cad_mode or "off").strip()
         self.ftms = None          # connected BleakClient with FTMS control
         self.cp_lock = asyncio.Lock()
 
     @property
     def enabled(self):
-        return HAVE_BLEAK and (self.hr_mode != "off" or self.tr_mode != "off")
+        return HAVE_BLEAK and (self.hr_mode != "off" or self.tr_mode != "off" or self.cad_mode != "off")
 
     async def find(self, svc, mode):
         if mode not in ("", "auto"):
@@ -96,6 +98,26 @@ class Ble:
                     while c.is_connected: await asyncio.sleep(2)
             except Exception as e:
                 log.info("BLE heart rate: %s – retrying", e)
+            await asyncio.sleep(5)
+
+    # ---- cadence sensor (Cycling Speed and Cadence 0x1816, crank data)
+    async def cad_loop(self):
+        while True:
+            try:
+                async with BleakClient(self.cad_mode, timeout=15) as c:
+                    log.info("BLE cadence sensor connected: %s", self.cad_mode)
+                    def on_csc(_, data):
+                        data = bytes(data); flags = data[0]; o = 1
+                        if flags & 0x01: o += 6                     # wheel revolutions (speed part)
+                        if not flags & 0x02: return                 # no crank data in this message
+                        revs, evt = struct.unpack_from("<HH", data, o)
+                        rpm = self.b.crank.update(revs, evt); st = self.b.state
+                        with st.lock:
+                            st.t_cad = time.time(); st.d["cadence"].update(rpm=rpm, device=self.cad_mode, source="ble")
+                    await c.start_notify(CSC_MEAS, on_csc)
+                    while c.is_connected: await asyncio.sleep(2)
+            except Exception as e:
+                log.info("BLE cadence sensor: %s – retrying", e)
             await asyncio.sleep(5)
 
     # ---- trainer (FTMS preferred, Cycling Power as read-only fallback)
@@ -157,6 +179,7 @@ class Ble:
         self.tasks = []
         if self.hr_mode != "off": self.tasks.append(loop.create_task(self.hr_loop()))
         if self.tr_mode != "off": self.tasks.append(loop.create_task(self.trainer_loop()))
+        if self.cad_mode != "off": self.tasks.append(loop.create_task(self.cad_loop()))
         log.info("Bluetooth enabled (heart rate: %s, trainer: %s)", self.hr_mode, self.tr_mode)
 
     def stop(self):
@@ -178,4 +201,5 @@ async def scan_devices(seconds=10):
         if FTMS_SVC in uu: out.append({"protocol": "ble", "kind": "trainer", "id": addr, "label": f"{name} (Bluetooth FTMS)", "control": True})
         elif CPS_SVC in uu: out.append({"protocol": "ble", "kind": "trainer", "id": addr, "label": f"{name} (Bluetooth power, no control)"})
         if HR_SVC in uu: out.append({"protocol": "ble", "kind": "heart_rate", "id": addr, "label": f"{name} (Bluetooth heart rate)"})
+        if CSC_SVC in uu: out.append({"protocol": "ble", "kind": "cadence", "id": addr, "label": f"{name} (Bluetooth speed/cadence)"})
     return out

@@ -10,6 +10,7 @@ Bluetooth LE (optional, see ble.py): FTMS trainers (with control), Cycling Power
 - Channel 1: heart rate (device type 120, wildcard unless BIKE_HR_ID is set).
 - Several trainers: BIKES='[{"id":"guest","fe":1234,"hr":5678},{"id":"garage","fe":0}]' (max 4 per ANT+ stick).
   Commands take an optional "bike": "<id>" (default: the first bike); the live JSON has all bikes under "bikes".
+- Optional cadence sensor per bike: "cad": "ant:122:<id>" | "ant:121:<id>" | "ble:<address>" (uses a spare ANT+ channel).
 - WebSocket on :8765 broadcasts live JSON ~4 Hz and accepts control commands:
     {"cmd": "grade", "value": 5.0}            simulation mode, grade in %
     {"cmd": "erg", "watts": 150}              target power
@@ -142,10 +143,12 @@ class State:
         self.d = {"trainer": {"connected": False, "device": None, "power": None, "cadence": None,
                               "speed_kmh": None, "fe_state": None, "accumulated_power": None},
                   "hr": {"connected": False, "device": None, "bpm": None, "source": "ant"},
+                  "cadence": {"connected": False, "device": None, "rpm": None, "source": None},
                   "control": {"mode": "none", "value": None, "acked": False},
                   "ts": None}
         self.t_fe = 0.0
         self.t_hr = 0.0
+        self.t_cad = 0.0
         self.lock = threading.Lock()
 
     def snapshot(self):
@@ -154,6 +157,8 @@ class State:
             self.d["trainer"]["connected"] = now - self.t_fe < STALE_S
             self.d["hr"]["connected"] = now - self.t_hr < STALE_S
             if not self.d["hr"]["connected"]: self.d["hr"]["bpm"] = None
+            self.d["cadence"]["connected"] = now - self.t_cad < 5.0
+            if not self.d["cadence"]["connected"]: self.d["cadence"]["rpm"] = None
             if not self.d["trainer"]["connected"]:
                 for k in ("power", "cadence", "speed_kmh"): self.d["trainer"][k] = None
             self.d["ts"] = round(now, 2)
@@ -173,6 +178,21 @@ def p_resistance(pct):
     return [0x30, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, max(0, min(200, int(pct * 2)))]
 
 
+class Crank:
+    """Cadence from crank revolution count + event time (1/1024 s), as sent by ANT+ and Bluetooth cadence sensors."""
+    def __init__(self): self.last = None; self.rpm = 0.0; self.t_change = 0.0
+    def update(self, revs, evt):
+        now = time.time()
+        if self.last is not None:
+            dr, dt = (revs - self.last[0]) & 0xFFFF, ((evt - self.last[1]) & 0xFFFF) / 1024
+            if dr and dt > 0:
+                if dr < 20: self.rpm = dr / dt * 60   # ignore jumps after a gap
+                self.t_change = now
+        if now - self.t_change > 3: self.rpm = 0.0     # no new crank turn for 3 s = not pedalling
+        self.last = (revs, evt)
+        return round(self.rpm)
+
+
 class Bike:
     """One trainer (+ heart rate) on this bridge. ANT+ channels: 2*i for FE-C, 2*i+1 for heart rate."""
     def __init__(self, idx, cfg):
@@ -181,6 +201,13 @@ class Bike:
         self.fe_ch, self.hr_ch = 2 * idx, 2 * idx + 1
         self.ble_trainer = cfg.get("ble_trainer", "off" if idx else os.environ.get("BLE_TRAINER", "auto"))
         self.ble_hr = cfg.get("ble_hr", "off" if idx else os.environ.get("BLE_HR", "auto"))
+        # optional cadence sensor: "ant:122:<id>" (cadence), "ant:121:<id>" (speed + cadence) or "ble:<address>"
+        cad = str(cfg.get("cad") or ""); self.cad_type = self.cad_id = 0; self.ble_cad = "off"; self.cad_ch = None
+        if cad.startswith("ant:"):
+            try: _, t, i = cad.split(":"); self.cad_type, self.cad_id = int(t), int(i)
+            except ValueError: log.warning("bad cadence sensor %r", cad)
+        elif cad.startswith("ble:"): self.ble_cad = cad[4:]
+        self.crank = Crank()
         self.state = State()
         self.control_page = None; self.control_dirty = False; self.last_sent = 0.0
         self.wind = 0.0; self.weight = (75.0, 10.0); self.extra = None
@@ -216,7 +243,13 @@ def load_bikes():
     if not cfgs:
         raw = os.environ.get("BIKES", "").strip()
         cfgs = json.loads(raw) if raw else [{"id": "default", "fe": FE_ID, "hr": HR_ID}]
-    return [Bike(i, c) for i, c in enumerate(cfgs[:4])]   # 8 ANT channels -> max 4 bikes
+    bikes = [Bike(i, c) for i, c in enumerate(cfgs[:4])]   # 8 ANT channels -> max 4 bikes
+    free = list(range(7, 2 * len(bikes) - 1, -1))          # cadence sensors use the channels left over
+    for b in bikes:
+        if b.cad_type:
+            if free: b.cad_ch = free.pop(0)
+            else: log.warning("[%s] no free ANT+ channel for the cadence sensor", b.id)
+    return bikes
 
 
 class Bridge:
@@ -226,6 +259,7 @@ class Bridge:
         self.by_ch = {}
         for b in self.bikes:
             self.by_ch[b.fe_ch] = (b, "fe"); self.by_ch[b.hr_ch] = (b, "hr")
+            if b.cad_ch is not None: self.by_ch[b.cad_ch] = (b, "cad")
         self.stop = threading.Event()
         self.restart_ant = False; self.scan_request = None; self.scanning = False
         log.info("bikes: %s", ", ".join(f"{b.id} (FE {b.fe_id or 'any'}, HR {b.hr_id or 'any'})" for b in self.bikes))
@@ -237,7 +271,8 @@ class Bridge:
         bikes = load_bikes(); by_ch = {}
         for b in bikes:
             by_ch[b.fe_ch] = (b, "fe"); by_ch[b.hr_ch] = (b, "hr")
-            b.ble = Ble(b, hr_mode=b.ble_hr, tr_mode=b.ble_trainer); b.ble.start(self.loop)
+            if b.cad_ch is not None: by_ch[b.cad_ch] = (b, "cad")
+            b.ble = Ble(b, hr_mode=b.ble_hr, tr_mode=b.ble_trainer, cad_mode=b.ble_cad); b.ble.start(self.loop)
         self.bikes, self.by_ch = bikes, by_ch
         self.restart_ant = True
         log.info("bikes now: %s", ", ".join(f"{b.id} (FE {b.fe_id or 'any'}, HR {b.hr_id or 'any'})" for b in self.bikes))
@@ -302,6 +337,7 @@ class Bridge:
                 for b in self.bikes:
                     if b.fe_id >= 0: self.ant.open_channel(b.fe_ch, 17, b.fe_id, 8192)   # -1 = no ANT+ trainer on this bike
                     if b.hr_id >= 0: self.ant.open_channel(b.hr_ch, 120, b.hr_id, 8070)
+                    if b.cad_ch is not None: self.ant.open_channel(b.cad_ch, b.cad_type, b.cad_id, 8102 if b.cad_type == 122 else 8086)
                     b.extra = None
                 log.info("ANT ready, searching for %d trainer(s) and heart rate", len(self.bikes))
                 self.restart_ant = False
@@ -346,6 +382,11 @@ class Bridge:
                 elif b.control_page and (b.control_dirty or now - b.last_sent > RESEND_S):
                     self.ant.send(0x4F, [ch] + b.control_page)
                     b.last_sent = now; b.control_dirty = False
+            elif kind == "cad":   # 122: cadence in bytes 4-7; 121 (speed + cadence): cadence in bytes 0-3
+                evt, revs = (p[4] | (p[5] << 8), p[6] | (p[7] << 8)) if b.cad_type == 122 else (p[0] | (p[1] << 8), p[2] | (p[3] << 8))
+                rpm = b.crank.update(revs, evt)
+                with st.lock:
+                    st.t_cad = time.time(); st.d["cadence"].update(rpm=rpm, device=b.cad_id, source="ant")
             else:
                 with st.lock:
                     st.t_hr = time.time(); st.d["hr"]["bpm"] = p[7]; st.d["hr"]["source"] = "ant"
@@ -365,7 +406,7 @@ class Bridge:
             if num and ch in self.by_ch:
                 b, kind = self.by_ch[ch]
                 with b.state.lock:
-                    b.state.d["trainer" if kind == "fe" else "hr"]["device"] = num
+                    b.state.d["trainer" if kind == "fe" else "hr" if kind == "hr" else "cadence"]["device"] = num
                 log.info("[%s] channel %d paired with device %d", b.id, ch, num)
 
     def learn_ids(self):
@@ -437,7 +478,7 @@ class Bridge:
     async def main(self):
         self.loop = asyncio.get_running_loop()
         for b in self.bikes:
-            b.ble = Ble(b, hr_mode=b.ble_hr, tr_mode=b.ble_trainer); b.ble.start(self.loop)
+            b.ble = Ble(b, hr_mode=b.ble_hr, tr_mode=b.ble_trainer, cad_mode=b.ble_cad); b.ble.start(self.loop)
         threading.Thread(target=self.ant_loop, daemon=True).start()
         threading.Thread(target=self.learn_ids, daemon=True).start()
         async with websockets.serve(self.ws_handler, "0.0.0.0", PORT, process_request=self.http):

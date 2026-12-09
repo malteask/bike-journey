@@ -743,7 +743,7 @@
     const main = $('#main');
     const st = await api('/api/stats/me'); const t = st.totals;
     main.innerHTML = `<div class="grid cols3">
-      ${[['Distance', km(t.distance_m) + ' km'], ['Ride time', hm(t.moving_s)], ['Energy', Math.round(t.energy_j / 1000) + ' kJ · ' + fmtKwh(t.energy_j)], ['Rides', t.rides], ['Climbed', Math.round(t.ascent_m) + ' m'], ['Max power', t.max_power ? t.max_power + ' W' : '–']]
+      ${[['Distance', km(t.distance_m) + ' km'], ['Ride time', hm(t.moving_s)], ['Energy', Math.round(t.energy_j / 1000) + ' kJ · ' + fmtKwh(t.energy_j)], ['Rides', t.rides], ['Climbed', Math.round(t.ascent_m) + ' m']]
         .map(([l, v]) => `<div class="card"><h3>${l}</h3><div style="font-size:26px;font-weight:800">${v}</div></div>`).join('')}</div>
       <div class="grid cols4" style="margin-top:14px">${sensorTiles(st.sensors)}</div>
       <div class="grid cols2" style="margin-top:14px">
@@ -977,6 +977,13 @@
       if (v && !opts.some(o => o[0] === v)) opts.splice(1, 0, [v, (v.startsWith('ant:') ? 'ANT+ #' + v.slice(4) : 'Bluetooth ' + v.slice(4)) + ' (saved)']);
       return opts.map(([val, l]) => `<option value="${esc(val)}" ${val === v ? 'selected' : ''}>${esc(l)}</option>`).join('');
     };
+    const cadOptions = b => {   // cadence sensor: ANT+ 122 = cadence, 121 = speed + cadence, or Bluetooth CSC
+      const v = b.cadence || '', found = (scanned[b.bridge_url] || []).filter(d => d.kind === 'cadence' || d.kind === 'speed_cadence')
+        .map(d => [d.protocol === 'ant' ? `ant:${d.kind === 'cadence' ? 122 : 121}:${d.id}` : 'ble:' + d.id, d.label]);
+      const opts = [['', "None – use the trainer's cadence"], ...found];
+      if (v && !opts.some(o => o[0] === v)) opts.push([v, (v.startsWith('ant:') ? 'ANT+ cadence #' + v.split(':')[2] : 'Bluetooth ' + v.slice(4)) + ' (saved)']);
+      return opts.map(([val, l]) => `<option value="${esc(val)}" ${val === v ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    };
     const shared = url => bikes.filter(b => b.bridge_url === url).length > 1;
     card.innerHTML = `<div class="row"><h2 style="margin:0">Bikes</h2><span class="spacer"></span><button class="btn small primary" id="bkadd">+ Add bike</button></div>
       <p class="muted" style="margin-top:4px">Each bike is a trainer (and optionally a heart-rate device) on a bridge. Several bikes can share one bridge (one ANT+ stick handles up to 4).
@@ -986,11 +993,13 @@
         <div class="row"><input data-f="name" value="${esc(b.name)}" maxlength="80" style="font-weight:600;max-width:220px"><span class="spacer"></span>
           ${dot(st.bridge, st.bridge ? 'bridge online' : 'bridge offline')} ${dot(st.trainer, st.trainer ? 'trainer' + (st.trainer_device ? ' #' + st.trainer_device : '') : 'trainer asleep')}
           ${dot(st.hr_ant || !!st.hr_mqtt, st.hr_ant ? 'heart rate' + (st.hr_device ? ' #' + st.hr_device : '') : st.hr_mqtt ? 'heart rate (MQTT)' : 'no heart rate')}
+          ${st.cadence_sensor != null ? dot(st.cadence_sensor, st.cadence_sensor ? `cadence ${st.cadence_rpm ?? 0} rpm` : 'cadence sensor asleep') : ''}
           ${st.rider ? `<span class="stat ok">🚴 ${esc(st.rider.name)}</span>` : ''}</div>
         <div class="settings" style="margin-top:8px">
           <div class="set"><div><b>Bridge address</b><div class="muted">WebSocket of the bridge next to this bike, e.g. ws://192.168.1.50:8765</div></div><input data-f="bridge_url" value="${esc(b.bridge_url || '')}" placeholder="ws://…:8765"></div>
           <div class="set"><div><b>Trainer</b><div class="muted">${scanned[b.bridge_url] ? `${scanned[b.bridge_url].filter(d => d.kind === 'trainer').length} trainer(s) found` : 'Scan to list the trainers nearby'}</div></div><select data-f="tr">${options(b, 'tr')}</select></div>
           <div class="set"><div><b>Heart rate</b><div class="muted">${scanned[b.bridge_url] ? `${scanned[b.bridge_url].filter(d => d.kind === 'heart_rate').length} device(s) found` : 'Chest strap or watch broadcasting heart rate'}</div></div><select data-f="hr">${options(b, 'hr')}</select></div>
+          <div class="set"><div><b>Cadence sensor</b><div class="muted">Optional – a sensor on the crank is more exact than the trainer's own cadence</div></div><select data-f="cad">${cadOptions(b)}</select></div>
           <div class="set"><div><b>Heart rate via MQTT</b><div class="muted">Optional topic with bpm (e.g. an ESPHome BLE client)</div></div><input data-f="hr_topic" value="${esc(b.hr_topic || '')}"></div>
           ${shared(b.bridge_url) && (!cur(b, 'tr') || !cur(b, 'hr')) ? '<p class="err" style="font-size:13px">Several bikes share this bridge: pick the exact trainer and heart-rate device, otherwise “first found” may pick the other bike’s.</p>' : ''}
         </div>
@@ -1003,7 +1012,7 @@
       const id = +el.dataset.b, b = bikes.find(x => x.id === id), msg = t => el.querySelector('[data-msg]').innerHTML = t;
       const save = async () => {
         const f = n => el.querySelector(`[data-f=${n}]`).value;
-        const body = { name: f('name'), bridge_url: f('bridge_url'), hr_topic: f('hr_topic'), ...toFields(f('tr'), 'tr'), ...toFields(f('hr'), 'hr') };
+        const body = { name: f('name'), bridge_url: f('bridge_url'), hr_topic: f('hr_topic'), cadence: f('cad') || null, ...toFields(f('tr'), 'tr'), ...toFields(f('hr'), 'hr') };
         try { await api('/api/admin/bikes/' + id, { method: 'PUT', body }); Object.assign(b, body); msg('Saved ✓ – the bridge pairs with the new devices in a few seconds'); setTimeout(() => adminBikes(card, dot), 4000); }
         catch (e) { msg(`<span class="err">${esc(e.message)}</span>`); }
       };

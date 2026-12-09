@@ -100,6 +100,7 @@ async function init(cfg) {
   await pool.query(`CREATE TABLE IF NOT EXISTS bikes (
     id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(80) NOT NULL, bridge_url VARCHAR(255) NULL, bridge_key VARCHAR(40) NOT NULL DEFAULT 'default',
     ant_fe INT NULL, ant_hr INT NULL, ble_trainer VARCHAR(64) NULL, ble_hr VARCHAR(64) NULL, hr_topic VARCHAR(255) NULL, sort INT NOT NULL DEFAULT 0)`);
+  await pool.query('ALTER TABLE bikes ADD COLUMN IF NOT EXISTS cadence VARCHAR(80) NULL');   // optional cadence sensor: ant:<type>:<id> | ble:<address>
   await pool.query('ALTER TABLE rides ADD COLUMN IF NOT EXISTS bike_id INT NULL');
   await pool.query('ALTER TABLE rides ADD COLUMN IF NOT EXISTS best_5m FLOAT NULL');
   await pool.query('ALTER TABLE rides ADD COLUMN IF NOT EXISTS best_8m FLOAT NULL');
