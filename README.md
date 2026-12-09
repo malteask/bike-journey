@@ -67,7 +67,7 @@ Self-hosted, no subscription, built for a home server.
 ## Quick start (everything on one machine)
 
 ```bash
-git clone https://github.com/<you>/bike-journey && cd bike-journey
+git clone https://github.com/malteask/bike-journey && cd bike-journey
 cp .env.example .env        # set DB_PASSWORD, DB_ROOT_PASSWORD, SESSION_SECRET, TV_KEY and BASE_URL
 docker compose --profile bridge up -d
 ```
