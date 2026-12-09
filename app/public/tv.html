@@ -90,7 +90,7 @@
       lm && lm.remove();
       const el = document.getElementById('map');
       const mp = s.user.map || {};
-      lm = BJLiveMap(el, { colors: mp, center: [s.pos.lon, s.pos.lat], zoom: (mp.zoom || 16.6) + 0.2, pitch: mp.pitch ?? 30, zoomButtons: false, pinSize: 90, riderY: () => el.clientHeight - window.innerHeight * 0.08 });
+      lm = BJLiveMap(el, { colors: mp, center: [s.pos.lon, s.pos.lat], zoom: (mp.zoom || 16.6) + 0.2, pitch: mp.pitch ?? 30, zoomButtons: false, pinSize: 90, riderSize: (mp.rider || 100) / 100, riderY: () => el.clientHeight - window.innerHeight * 0.08 });
       route = { id: j.route_id };
       const r = await (await fetch(`/api/tv/route/${j.route_id}?key=${encodeURIComponent(key)}`)).json();
       route = r; lm.setRoute(r); lm.setRider(window._riderEl, s.pos); coach && coach.setRoute(r, j.distance_m);

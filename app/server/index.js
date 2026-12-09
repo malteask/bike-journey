@@ -35,7 +35,7 @@ const wsToken = uid => { const exp = Date.now() + 12 * 3600e3; return `${uid}.${
 const checkWsToken = t => { const [u, e, s] = String(t || '').split('.'); return u && +e > Date.now() && sign(u + '.' + e) === s ? +u : null; };
 
 const hex = (v, d) => /^#[0-9a-fA-F]{6}$/.test(String(v)) ? String(v) : d;
-const MAP_DEFAULTS = { route: '#2bb3ff', done: '#3ccf7a', pitch: 30, zoom: 16.6 };
+const MAP_DEFAULTS = { route: '#2bb3ff', done: '#3ccf7a', pitch: 30, zoom: 16.6, rider: 100 };
 const mapPrefs = u => { let m = {}; try { m = typeof u.map_colors === 'string' ? JSON.parse(u.map_colors) : (u.map_colors || {}); } catch {} return Object.assign({}, MAP_DEFAULTS, m || {}); };
 const SECRET_COLS = ['strava_access', 'strava_refresh', 'strava_expires', 'sub'];
 const publicUser = u => { const o = { ...u }; try { o.map_colors = mapPrefs(u); } catch { o.map_colors = mapPrefs({}); } for (const k of SECRET_COLS) delete o[k]; o.strava_connected = !!u.strava_refresh; return o; };
@@ -236,7 +236,7 @@ async function main() {
     if (b.map_colors) {
       const m = b.map_colors, cur = publicUser(u).map_colors, n = (v, d, lo, hi) => isFinite(+v) ? Math.max(lo, Math.min(hi, +v)) : d;
       await db.q('UPDATE users SET map_colors=? WHERE id=?', [JSON.stringify({ route: hex(m.route, cur.route), done: hex(m.done, cur.done),
-        pitch: n(m.pitch, cur.pitch, 0, 70), zoom: n(m.zoom, cur.zoom, 13, 18.5) }), u.id]);
+        pitch: n(m.pitch, cur.pitch, 0, 70), zoom: n(m.zoom, cur.zoom, 13, 18.5), rider: n(m.rider, cur.rider, 30, 150) }), u.id]);
     }
     res.json(publicUser(parseUser(await db.one('SELECT * FROM users WHERE id=?', [u.id]))));
   }));

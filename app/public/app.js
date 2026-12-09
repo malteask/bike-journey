@@ -507,7 +507,7 @@
       lm && lm.remove(); routeData = null; routeId = rid;
       const el = main.querySelector('#map');
       const mp2 = (s.user.id === me.id ? me.map_colors : s.user.map) || {};
-      lm = BJLiveMap(el, { colors: mp2, center: s.pos ? [s.pos.lon, s.pos.lat] : [18.07, 59.33], zoom: s.journey ? (mp2.zoom || 16.6) : 5, pitch: s.journey ? (mp2.pitch ?? 30) : 0,
+      lm = BJLiveMap(el, { colors: mp2, center: s.pos ? [s.pos.lon, s.pos.lat] : [18.07, 59.33], zoom: s.journey ? (mp2.zoom || 16.6) : 5, pitch: s.journey ? (mp2.pitch ?? 30) : 0, riderSize: (mp2.rider || 100) / 100,
         riderY: () => el.clientHeight - (window.innerWidth < 700 ? 24 : 30), onFollowChange: f => { const b = main.querySelector('#refollow'); if (b) b.classList.toggle('hidden', f); } });
       if (riderEl && s.journey) lm.setRider(riderEl, s.pos);
       if (!s.journey) return;
@@ -906,16 +906,18 @@
         <h3 style="margin-top:16px">Live map view</h3>
         <div class="row"><span class="muted" style="width:110px">Tilt</span><input type="range" class="nice" id="mpitch" min="0" max="70" step="5" value="${mc.pitch}" style="flex:1"><b id="mpitchv" style="width:110px;text-align:right">${mc.pitch}°</b></div>
         <div class="row" style="margin-top:6px"><span class="muted" style="width:110px">Default zoom</span><input type="range" class="nice" id="mzoom" min="13" max="18.5" step="0.5" value="${mc.zoom}" style="flex:1"><b id="mzoomv" style="width:110px;text-align:right">${mc.zoom}</b></div>
-        <div class="muted" style="font-size:12px">Tilt 0° = straight from above. Zoom 16–17 shows the road around you, 14 a few kilometres.</div>`;
+        <div class="row" style="margin-top:6px"><span class="muted" style="width:110px">Rider size</span><input type="range" class="nice" id="mrider" min="30" max="150" step="5" value="${mc.rider || 100}" style="flex:1"><b id="mriderv" style="width:110px;text-align:right">${mc.rider || 100} %</b></div>
+        <div class="muted" style="font-size:12px">Rider size = how big your rider is at the default zoom; zooming out makes it smaller. Tilt 0° = straight from above. Zoom 16–17 shows the road around you, 14 a few kilometres.</div>`;
       const fillR = r => r.style.background = `linear-gradient(to right, var(--accent) ${(r.value - r.min) / (r.max - r.min) * 100}%, var(--line) ${(r.value - r.min) / (r.max - r.min) * 100}%)`;
-      const pitchR = main.querySelector('#mpitch'), zoomR = main.querySelector('#mzoom');
-      [pitchR, zoomR].forEach(fillR);
+      const pitchR = main.querySelector('#mpitch'), zoomR = main.querySelector('#mzoom'), riderR = main.querySelector('#mrider');
+      [pitchR, zoomR, riderR].forEach(fillR);
+      riderR.oninput = () => { main.querySelector('#mriderv').textContent = riderR.value + ' %'; fillR(riderR); };
       const tiltTxt = v => v == 0 ? '0° (from above)' : v + '°';
       main.querySelector('#mpitchv').textContent = tiltTxt(pitchR.value);
       pitchR.oninput = () => { main.querySelector('#mpitchv').textContent = tiltTxt(pitchR.value); fillR(pitchR); };
       zoomR.oninput = () => { main.querySelector('#mzoomv').textContent = zoomR.value; fillR(zoomR); };
-      const saveView = () => { me.map_colors = { ...me.map_colors, pitch: +pitchR.value, zoom: +zoomR.value }; profileSave(); };
-      pitchR.onchange = saveView; zoomR.onchange = saveView;
+      const saveView = () => { me.map_colors = { ...me.map_colors, pitch: +pitchR.value, zoom: +zoomR.value, rider: +riderR.value }; profileSave(); };
+      pitchR.onchange = saveView; zoomR.onchange = saveView; riderR.onchange = saveView;
       main.querySelectorAll('[data-mc]').forEach(sw => sw.onclick = async () => {
         me.map_colors = { ...me.map_colors, [sw.dataset.mc]: sw.dataset.c };
         drawTypes(); profileSave();

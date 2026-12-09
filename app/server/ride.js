@@ -80,7 +80,7 @@ async function weatherAt(lat, lon) {
   return { temp: c.temperature_2m, wind_ms: c.wind_speed_10m, wind_from: c.wind_direction_10m, code: c.weather_code, at: Date.now(), lat, lon };
 }
 
-const mapOf = u => { try { return Object.assign({ route: '#2bb3ff', done: '#3ccf7a', pitch: 30, zoom: 16.6 }, typeof u.map_colors === 'string' ? JSON.parse(u.map_colors) : (u.map_colors || {})); } catch { return null; } };
+const mapOf = u => { try { return Object.assign({ route: '#2bb3ff', done: '#3ccf7a', pitch: 30, zoom: 16.6, rider: 100 }, typeof u.map_colors === 'string' ? JSON.parse(u.map_colors) : (u.map_colors || {})); } catch { return null; } };
 
 class RideEngine {
   // bikes: rows from the bikes table; getHr(topic): heart rate received over MQTT for a topic
