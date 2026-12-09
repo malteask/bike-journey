@@ -730,12 +730,22 @@
     return `<div class="zonebar">${sec.map((s, i) => `<div style="width:${s / tot * 100}%;background:${ZCOL[i]}" title="${names[i]}: ${hm(s)}">${s / tot > 0.08 ? 'Z' + (i + 1) : ''}</div>`).join('')}</div>
       <div class="legend">${names.map((n, i) => `<span><i style="background:${ZCOL[i]}"></i>${n}: ${hm(sec[i])} (${(sec[i] / tot * 100).toFixed(0)} %)</span>`).join('')}</div>`;
   }
+  // max + median heart rate, speed and cadence (all rides, or one ride)
+  const sensorTiles = x => !x ? '' : [['Heart rate', x.hr, 'bpm', 0], ['Speed', x.speed, 'km/h', 1], ['Cadence', x.cadence, 'rpm', 0]].map(([l, v, u, d]) =>
+    `<div class="card"><h3>${l}</h3><div class="row" style="gap:22px;align-items:baseline">
+      <div><div class="muted" style="font-size:12px">max</div><span style="font-size:26px;font-weight:800">${v && v.max != null ? (+v.max).toFixed(d) : '–'}</span> <span class="muted">${u}</span></div>
+      <div><div class="muted" style="font-size:12px">median</div><span style="font-size:26px;font-weight:800">${v && v.median != null ? (+v.median).toFixed(d) : '–'}</span> <span class="muted">${u}</span></div></div></div>`).join('');
+  const sensorsOf = samples => {
+    const stat = a => { a = a.filter(v => v != null).sort((p, q) => p - q); return a.length ? { max: a[a.length - 1], median: a[Math.floor((a.length - 1) / 2)] } : { max: null, median: null }; };
+    return { hr: stat(samples.map(x => x.hr > 30 ? x.hr : null)), speed: stat(samples.map(x => x.speed > 0.5 ? x.speed : null)), cadence: stat(samples.map(x => x.cadence > 0 ? x.cadence : null)) };
+  };
   views.stats = async () => {
     const main = $('#main');
     const st = await api('/api/stats/me'); const t = st.totals;
     main.innerHTML = `<div class="grid cols3">
       ${[['Distance', km(t.distance_m) + ' km'], ['Ride time', hm(t.moving_s)], ['Energy', Math.round(t.energy_j / 1000) + ' kJ · ' + fmtKwh(t.energy_j)], ['Rides', t.rides], ['Climbed', Math.round(t.ascent_m) + ' m'], ['Max power', t.max_power ? t.max_power + ' W' : '–']]
         .map(([l, v]) => `<div class="card"><h3>${l}</h3><div style="font-size:26px;font-weight:800">${v}</div></div>`).join('')}</div>
+      <div class="grid cols3" style="margin-top:14px">${sensorTiles(st.sensors)}</div>
       <div class="grid cols2" style="margin-top:14px">
         <div class="card"><h2>Distance per week</h2><canvas id="wk" height="200"></canvas></div>
         <div class="card"><h2>Time in zones</h2><h3>Heart rate (max ${st.max_hr} bpm)</h3>${zoneBar(st.hr_zones, HRZ)}<h3 style="margin-top:14px">Power (FTP ${st.ftp} W)</h3>${zoneBar(st.power_zones, PWZ)}
@@ -752,6 +762,7 @@
     const r = await api('/api/rides/' + id);
     const hz = typeof r.hr_zones === 'string' ? JSON.parse(r.hr_zones) : r.hr_zones, pz = typeof r.power_zones === 'string' ? JSON.parse(r.power_zones) : r.power_zones;
     modal(`<h2>${new Date(r.started_at).toLocaleString()}</h2><p class="muted">${km(r.distance_m)} km · ${hm(r.moving_s)} · ${Math.round(r.energy_j / 1000)} kJ (${fmtKwh(r.energy_j)}) · avg ${r.avg_power ? Math.round(r.avg_power) : '–'} W · max ${r.max_power || '–'} W${r.avg_hr ? ' · avg ' + Math.round(r.avg_hr) + ' bpm' : ''}</p>
+      <div class="grid cols3 minitiles">${sensorTiles(sensorsOf(r.samples || []))}</div>
       <canvas id="rc" height="220"></canvas>
       ${hz && hz.some(x => x) ? `<h3 style="margin-top:10px">Heart-rate zones</h3>${zoneBar(hz, HRZ)}` : ''}${pz && pz.some(x => x) ? `<h3 style="margin-top:10px">Power zones</h3>${zoneBar(pz, PWZ)}` : ''}
       <div class="row" style="margin-top:10px"><button class="btn" id="cl">Close</button><span class="spacer"></span>

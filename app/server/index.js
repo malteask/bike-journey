@@ -514,7 +514,15 @@ async function main() {
       const h = typeof r.hr_zones === 'string' ? JSON.parse(r.hr_zones) : r.hr_zones, p = typeof r.power_zones === 'string' ? JSON.parse(r.power_zones) : r.power_zones;
       (h || []).forEach((v, i) => hz[i] += v); (p || []).forEach((v, i) => pz[i] += v);
     }
-    res.json({ totals, rides, weeks, hr_zones: hz, power_zones: pz, ftp: req.user.ftp, max_hr: req.user.max_hr });
+    // max + median over every second ridden (histograms keep the result small); standing still (0) is left out
+    const dist = async (expr, cond) => {
+      const h = await db.q(`SELECT ${expr} v, COUNT(*) n FROM samples s JOIN rides r ON r.id=s.ride_id WHERE r.user_id=? AND ${cond} GROUP BY v ORDER BY v`, [id]);
+      const tot = h.reduce((a, x) => a + x.n, 0); if (!tot) return { max: null, median: null };
+      let acc = 0, med = null; for (const x of h) { acc += x.n; if (acc >= tot / 2) { med = +x.v; break; } }
+      return { max: +h[h.length - 1].v, median: med };
+    };
+    const sensors = { hr: await dist('s.hr', 's.hr > 30'), speed: await dist('ROUND(s.speed, 1)', 's.speed > 0.5'), cadence: await dist('s.cadence', 's.cadence > 0') };
+    res.json({ totals, rides, weeks, hr_zones: hz, power_zones: pz, ftp: req.user.ftp, max_hr: req.user.max_hr, sensors });
   }));
   app.get('/api/rides/:id', auth, wrap(async (req, res) => {
     const r = await db.one('SELECT * FROM rides WHERE id=?', [+req.params.id]);

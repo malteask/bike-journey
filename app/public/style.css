@@ -346,3 +346,6 @@ body.watching .liveview { height: calc(100vh - var(--hdrH, 50px)); height: calc(
 body.fs header { display: none; }
 body.fs main { padding: 0; max-width: none; }
 body.fs .liveview { height: 100vh; height: 100dvh; border-radius: 0; border: none; min-height: 0; }
+.minitiles { margin: 6px 0 10px; gap: 8px; }
+.minitiles .card { padding: 10px 12px; }
+.minitiles .card span[style*="26px"] { font-size: 20px !important; }
