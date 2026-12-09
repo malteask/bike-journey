@@ -349,3 +349,5 @@ body.fs .liveview { height: 100vh; height: 100dvh; border-radius: 0; border: non
 .minitiles { margin: 6px 0 10px; gap: 8px; }
 .minitiles .card { padding: 10px 12px; }
 .minitiles .card span[style*="26px"] { font-size: 20px !important; }
+.cols4 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.minitiles { grid-template-columns: repeat(2, 1fr) !important; }

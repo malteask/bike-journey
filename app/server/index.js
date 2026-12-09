@@ -521,7 +521,7 @@ async function main() {
       let acc = 0, med = null; for (const x of h) { acc += x.n; if (acc >= tot / 2) { med = +x.v; break; } }
       return { max: +h[h.length - 1].v, median: med };
     };
-    const sensors = { hr: await dist('s.hr', 's.hr > 30'), speed: await dist('ROUND(s.speed, 1)', 's.speed > 0.5'), cadence: await dist('s.cadence', 's.cadence > 0') };
+    const sensors = { power: await dist('s.power', 's.power > 0'), hr: await dist('s.hr', 's.hr > 30'), speed: await dist('ROUND(s.speed, 1)', 's.speed > 0.5'), cadence: await dist('s.cadence', 's.cadence > 0') };
     res.json({ totals, rides, weeks, hr_zones: hz, power_zones: pz, ftp: req.user.ftp, max_hr: req.user.max_hr, sensors });
   }));
   app.get('/api/rides/:id', auth, wrap(async (req, res) => {
