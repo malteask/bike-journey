@@ -470,7 +470,7 @@
         dr.querySelectorAll('.dnav a').forEach(a => a.onclick = () => dr.classList.add('hidden'));
         coach = BJCoach(main.querySelector('.liveview'));
         riderEl = document.createElement('div'); riderEl.className = 'riderback-marker';
-        rider = BJAvatar.AnimatedRiderBack(riderEl, s.user.avatar, window.innerWidth < 700 ? 120 : 150);
+        rider = BJAvatar.AnimatedRiderBack(riderEl, s.user.avatar, window.innerWidth < 700 ? 100 : 125);
         main.querySelector('#fol').onclick = () => { lm && lm.follow(); dr.classList.add('hidden'); };
         dr.addEventListener('click', e => { const w = e.target.closest('[data-watch]'); if (w) { watch = +w.dataset.watch; dr.classList.add('hidden'); history.replaceState(null, '', '#ride/' + watch); render(); } });
         main.querySelector('#refollow').onclick = () => lm && lm.follow();

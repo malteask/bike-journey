@@ -21,6 +21,10 @@
     if (opts.zoomButtons !== false) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), opts.zoomPos || 'bottom-right');
     let follow = true, bearing = null, route = null, markers = [], lastDone = 0, loaded = false, pending = [], riderMarker = null;
     map.on('dragstart', () => { follow = false; if (opts.onFollowChange) opts.onFollowChange(false); });
+    // the rider follows the zoom: full size at the chosen default zoom, smaller when zoomed out (30 %..115 %)
+    const z0 = opts.zoom || 16.4; let riderBox = null;
+    const scaleRider = () => { if (riderBox) riderBox.style.setProperty('--rs', Math.max(0.3, Math.min(1.15, Math.pow(2, (map.getZoom() - z0) * 0.6))).toFixed(3)); };
+    map.on('zoom', scaleRider);
     map.on('load', () => {
       map.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       map.addSource('done', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -50,6 +54,7 @@
         riderMarker && riderMarker.remove();
         riderMarker = new maplibregl.Marker({ element: elRider, anchor: 'bottom', pitchAlignment: 'viewport', rotationAlignment: 'viewport' })
           .setLngLat(pos ? [pos.lon, pos.lat] : map.getCenter()).addTo(map);
+        riderBox = elRider; scaleRider();
       },
       follow() { follow = true; if (opts.onFollowChange) opts.onFollowChange(true); },
       isFollowing: () => follow,
