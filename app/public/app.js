@@ -182,8 +182,8 @@
       <div id="modeopt" class="row" style="margin-top:10px"></div>
       <p class="muted" id="modehelp"></p>
       <p class="muted" style="font-size:13px" id="bikeinfo"></p>
-      ${phoneOk ? `<p style="margin:4px 0 0"><a href="#" id="phonetoggle" class="muted" style="font-size:13px">📱 Connect sensors with this phone's Bluetooth</a></p><div id="phonepanel"></div>` : ''}
-      <div class="row"><button class="btn primary big" id="go">▶ Start now</button><button class="btn" id="cancel">Cancel</button><span class="err" id="e"></span></div>`, m => {
+      ${phoneOk ? '<div id="phonepanel"></div>' : ''}
+      <div class="row"><button class="btn primary big" id="go">▶ Start now</button>${phoneOk ? `<button class="btn" id="phonetoggle" title="Connect a heart-rate strap, cadence sensor or trainer with this phone's Bluetooth">📱 Phone sensors</button>` : ''}<button class="btn" id="cancel">Cancel</button><span class="err" id="e"></span></div>`, m => {
       let mode = 'sim';
       const help = { sim: 'The trainer gets heavier uphill and lighter downhill, following the real road.', erg: 'The trainer holds a fixed power no matter how fast you pedal.',
         hr: 'The trainer adjusts the power slowly to keep your heart rate at the target – perfect for zone 2 while watching TV.', free: 'No hills. Just pedal.' };
@@ -196,12 +196,12 @@
       setMode('sim');
       m.querySelectorAll('#modes .btn').forEach(b => b.onclick = () => setMode(b.dataset.m));
       const pp = m.querySelector('#phonepanel'); let ppShown = false;
-      const showPhone = () => { if (!pp || ppShown) return; ppShown = true; phonePanel(pp, bikeId === 'phone'); const t = m.querySelector('#phonetoggle'); if (t) t.parentNode.remove(); };
+      const showPhone = () => { if (!pp || ppShown) return; ppShown = true; phonePanel(pp, bikeId === 'phone'); const t = m.querySelector('#phonetoggle'); if (t) t.remove(); };
       const setBike = id => { bikeId = id; m.querySelectorAll('#bikes .btn').forEach(b => b.classList.toggle('on', String(b.dataset.b) === String(id)));
         m.querySelector('#bikeinfo').innerHTML = id === 'phone' ? 'This phone is the bridge: connect your trainer (or power meter) and heart-rate strap below.' : bikeInfo(bikes.find(b => b.id === id));
         if (id === 'phone') { ppShown = false; if (pp) pp.innerHTML = ''; showPhone(); } };
       m.querySelectorAll('#bikes .btn').forEach(b => b.onclick = () => setBike(b.dataset.b === 'phone' ? 'phone' : +b.dataset.b)); setBike(bikeId);
-      const pt = m.querySelector('#phonetoggle'); if (pt) pt.onclick = e => { e.preventDefault(); showPhone(); };
+      const pt = m.querySelector('#phonetoggle'); if (pt) pt.onclick = () => showPhone();
       m.querySelector('#cancel').onclick = closeModal;
       const spk = m.querySelector('#spkm'); if (spk) spk.onfocus = () => { m.querySelector('input[name=sp][value=custom]').checked = true; };
       m.querySelector('#go').onclick = async () => {
