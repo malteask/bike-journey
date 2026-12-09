@@ -57,6 +57,8 @@ async function main() {
       try { const u = parseUser(await db.one('SELECT * FROM users WHERE id=?', [s.user.id])); await ha.publishUser(u); } catch (e) { log('ha publish ' + e.message); }
     },
   });
+  // keep the Home Assistant scoreboard live: totals of everyone riding right now, every 30 s (rides are saved every 10 s)
+  setInterval(() => { for (const s of engine.sessions.values()) ha.publishUser(s.user).catch(e => log('ha publish ' + e.message)); }, 30000);
   // bikes: the first start creates "Bike 1" from BRIDGE_URL / HR_MQTT_TOPIC (older single-bike setups)
   async function loadBikes() {
     let rows = await db.q('SELECT * FROM bikes ORDER BY sort, id');
