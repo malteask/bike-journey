@@ -31,6 +31,9 @@ Self-hosted, no subscription, built for a home server.
 - **Stats** – per-ride power and heart-rate charts, time in heart-rate and power zones, FTP and max-HR
   suggestions from your rides.
 - **Strava** upload (ask after each ride or automatic), **Home Assistant** sensors via MQTT discovery.
+- **No bridge needed: the phone as the bridge** – in Chrome on Android (or Chrome/Edge on a computer) the page connects
+  Bluetooth sensors itself: an FTMS trainer (with resistance control), a power meter, a heart-rate strap, a cadence sensor.
+  Pick "📱 This phone" when you start, or add your own strap from the phone to a bike that has a bridge.
 - Rides survive restarts of the app; phones and the TV reload themselves after an update.
 
 | Live view | Journey page | Profile |

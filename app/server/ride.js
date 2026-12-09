@@ -84,8 +84,10 @@ const mapOf = u => { try { return Object.assign({ route: '#2bb3ff', done: '#3ccf
 
 class RideEngine {
   // bikes: rows from the bikes table; getHr(topic): heart rate received over MQTT for a topic
-  constructor({ log, getHr, onEnd, onEmit }) {
+  constructor({ log, getHr, onEnd, onEmit, sendToUser }) {
     this.log = log; this.getHr = getHr || (() => null); this.onEnd = onEnd || (() => {});
+    this.sendToUser = sendToUser || (() => {});
+    this.phone = new Map();      // user id -> latest sensor values sent by that rider's phone (Web Bluetooth)
     this.bridges = new Map();    // url -> Bridge
     this.bikes = [];             // [{ id, name, bridge_url, bridge_key, hr_topic, ... }]
     this.sessions = new Map();   // bike id -> session
@@ -113,10 +115,28 @@ class RideEngine {
     await br.request({ cmd: 'configure', bikes: bikes.map(b => ({ id: b.bridge_key, fe: b.ant_fe || 0, hr: b.ant_hr || 0,
       ble_trainer: b.ble_trainer || (bikes.length > 1 ? 'off' : 'auto'), ble_hr: b.ble_hr || (bikes.length > 1 ? 'off' : 'auto'), cad: b.cadence || null })) }, 10000);
   }
-  bikeById(id) { return this.bikes.find(b => b.id === +id) || null; }
-  bridgeOf(bike) { return bike && this.bridges.get(bike.bridge_url); }
-  dataOf(bike) { const br = this.bridgeOf(bike); return br ? br.bikeData(bike.bridge_key) : null; }
-  send(bike, cmd) { const br = this.bridgeOf(bike); if (br) br.send(cmd, bike.bridge_key); }
+  bikeById(id) {
+    if (+id < 0) { const s = this.sessions.get(+id); return s ? s.bike : null; }   // a phone "bike" exists while its ride runs
+    return this.bikes.find(b => b.id === +id) || null;
+  }
+  // ---- the rider's phone as the bridge: Bluetooth sensors in the browser send their values over the WebSocket
+  phoneBike(user) { return { id: -user.id, name: '📱 ' + (user.name || 'Phone').split(' ')[0] + "'s phone", phone: true, uid: user.id, bridge_url: null }; }
+  phoneIn(uid, m) {
+    const num = (v, lo, hi) => (v == null || !isFinite(+v) || +v < lo || +v > hi) ? null : +v;
+    this.phone.set(uid, { t: Date.now(), power: num(m.power, 0, 3000), cadence: num(m.cadence, 0, 250), hr: num(m.hr, 25, 250), speed: num(m.speed, 0, 120),
+      trainer: !!m.trainer, control: !!m.control, devices: Array.isArray(m.devices) ? m.devices.slice(0, 6).map(x => String(x).slice(0, 60)) : [] });
+  }
+  phoneData(uid) {
+    const p = this.phone.get(uid); if (!p || Date.now() - p.t > 4000) return null;
+    return { trainer: { connected: p.trainer, power: p.power, cadence: p.cadence, speed_kmh: p.speed },
+      hr: { connected: p.hr != null, bpm: p.hr }, cadence: { connected: p.cadence != null && !p.trainer, rpm: p.cadence }, control: p.control, devices: p.devices };
+  }
+  bridgeOf(bike) { return bike && !bike.phone && this.bridges.get(bike.bridge_url); }
+  dataOf(bike) { if (bike && bike.phone) return this.phoneData(bike.uid); const br = this.bridgeOf(bike); return br ? br.bikeData(bike.bridge_key) : null; }
+  send(bike, cmd) {
+    if (bike && bike.phone) return this.sendToUser(bike.uid, { type: 'control', ...cmd });   // the phone drives an FTMS trainer
+    const br = this.bridgeOf(bike); if (br) br.send(cmd, bike.bridge_key);
+  }
   sessionOf(user) { for (const s of this.sessions.values()) if (s.user.id === user.id) return s; return null; }
   // kept for older callers: "the" session = the first one
   get s() { return this.sessions.values().next().value || null; }
@@ -131,7 +151,7 @@ class RideEngine {
 
   // ----- public API
   async start(user, { bikeId, journeyId, mode = 'sim', target = null, startM = null }) {
-    const bike = bikeId ? this.bikeById(bikeId) : (this.bikes.length === 1 ? this.bikes[0] : null);
+    const bike = bikeId === 'phone' ? this.phoneBike(user) : bikeId ? this.bikeById(bikeId) : (this.bikes.length === 1 ? this.bikes[0] : null);
     if (!bike) throw new Error(this.bikes.length ? 'Pick which bike you are on' : 'No bike is set up – add one on the admin page');
     const busy = this.sessions.get(bike.id);
     if (busy && busy.user.id !== user.id) throw new Error(`${busy.user.name} is riding ${bike.name} right now`);
@@ -146,7 +166,7 @@ class RideEngine {
       journey.covered = mergeSegs(parseSegs(journey.covered));
     }
     const now = new Date();
-    const res = await db.q('INSERT INTO rides (user_id, journey_id, mode, started_at, route_name, bike_id) VALUES (?,?,?,?,?,?)', [user.id, journey ? journey.id : null, mode, now, route ? route.name : null, bike.id]);
+    const res = await db.q('INSERT INTO rides (user_id, journey_id, mode, started_at, route_name, bike_id) VALUES (?,?,?,?,?,?)', [user.id, journey ? journey.id : null, mode, now, route ? route.name : null, bike.phone ? null : bike.id]);
     const s = {
       user, bike, journey, route, mode, target, rideId: res.insertId, startedAt: now,
       dist: 0, startDist: 0, segStart: 0, covered: journey ? journey.covered : [], rideDist: 0,
@@ -290,6 +310,11 @@ class RideEngine {
     if (pref === 'ant') { s.hr = ant; s.hrSrc = ant ? 'ant' : null; }
     else if (pref === 'ble') { s.hr = ble; s.hrSrc = ble ? 'ble' : null; }
     else { s.hr = ant || ble || null; s.hrSrc = ant ? 'ant' : (ble ? 'ble' : null); }
+    if (s.bike.phone && s.hr != null) s.hrSrc = 'phone';
+    // sensors the rider connected on their phone win (their own strap / cadence sensor on any bike)
+    const ph = s.bike.phone ? null : this.phoneData(s.user.id);
+    if (ph && ph.hr.connected) { s.hr = ph.hr.bpm; s.hrSrc = 'phone'; }
+    if (ph && ph.cadence.connected) { s.cadence = ph.cadence.rpm; s.cadSrc = 'phone'; }
 
     // physics
     const m = s.user.weight_kg + 9, g = 9.81, crr = 0.004, cda = 0.32, rho = 1.2, eff = 0.97;
@@ -405,8 +430,8 @@ class RideEngine {
       try {
         const ride = await db.one('SELECT id FROM rides WHERE id=?', [o.rideId]);
         if (!ride || Date.now() - o.savedAt > 10 * 60000) continue;
-        const bike = this.bikeById(o.bikeId) || this.bikes[0]; if (!bike || this.sessions.has(bike.id)) continue;
-        const user = await db.one('SELECT * FROM users WHERE id=?', [o.userId]);
+        const user = await db.one('SELECT * FROM users WHERE id=?', [o.userId]); if (!user) continue;
+        const bike = o.bikeId < 0 ? this.phoneBike(user) : (this.bikeById(o.bikeId) || this.bikes[0]); if (!bike || this.sessions.has(bike.id)) continue;
         if (typeof user.avatar === 'string') user.avatar = JSON.parse(user.avatar);
         const journey = o.journeyId ? await db.one('SELECT * FROM journeys WHERE id=?', [o.journeyId]) : null;
         const route = journey ? await routes.load(journey.route_id) : null;

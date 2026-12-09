@@ -78,4 +78,4 @@
 
 // reload automatically when a new version of the app has been deployed (the ride itself lives on the server)
 (() => { let build = null; setInterval(async () => { try { const b = (await (await fetch('/healthz', { cache: 'no-store' })).json()).build;
-  if (build && b !== build) location.reload(); build = b; } catch {} }, 30000); })();
+  if (build && b !== build) { if (window.BJPhone && BJPhone.busy()) return; location.reload(); } build = b; } catch {} }, 30000); })();   // not while phone sensors are connected (a reload drops Bluetooth)

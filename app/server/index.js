@@ -48,8 +48,10 @@ async function main() {
   log('database ready' + (strava.enabled() ? ' (Strava enabled)' : ''));
 
   const ha = new HA({ url: env('HA_URL'), token: env('HA_TOKEN'), hrEntity: env('HA_HR_ENTITY', ''), mqttUrl: env('MQTT_URL'), log });
+  const userSockets = new Map();   // user id -> open WebSockets (to send trainer commands to a phone acting as the bridge)
   const engine = new RideEngine({
     log, getHr: topic => ha.getHr(topic),
+    sendToUser: (uid, msg) => { for (const w of userSockets.get(uid) || []) if (w.readyState === 1) w.send(JSON.stringify(msg)); },
     onEnd: async s => {
       try { const u = await db.one('SELECT strava_refresh, strava_auto FROM users WHERE id=?', [s.user.id]);
         if (strava.enabled() && u && u.strava_refresh && u.strava_auto && s.rideDist > 100) strava.upload(s.rideId, log).catch(e => log('strava auto upload ' + e.message));
@@ -582,7 +584,12 @@ async function main() {
       if (ws.readyState === 1) ws.send(JSON.stringify(e.snapshot(uid || null, bikeId)));
     });
     ws.send(JSON.stringify(engine.snapshot(uid || null, bikeId)));
-    ws.on('close', off);
+    if (uid) {   // a rider's page: may send sensor values from the phone's Bluetooth
+      if (!userSockets.has(uid)) userSockets.set(uid, new Set());
+      userSockets.get(uid).add(ws);
+      ws.on('message', raw => { try { const m = JSON.parse(raw); if (m && m.type === 'phone') engine.phoneIn(uid, m); } catch {} });
+    }
+    ws.on('close', () => { off(); if (uid && userSockets.has(uid)) userSockets.get(uid).delete(ws); });
   });
   const shutdown = async sig => { log(`${sig}: saving the active ride`); try { await engine.flushAll(); } catch (e) { log('flush on exit ' + e.message); } process.exit(0); };
   process.on('SIGTERM', () => shutdown('SIGTERM')); process.on('SIGINT', () => shutdown('SIGINT'));

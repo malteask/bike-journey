@@ -69,9 +69,12 @@
   function connectWs() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(me.ws_token)}`);
+    BJPhone.setSender(m => { if (ws.readyState === 1) ws.send(JSON.stringify(m)); });
     ws.onmessage = e => {
+      const d = JSON.parse(e.data);
+      if (d.type === 'control') { BJPhone.control(d); return; }   // trainer command for an FTMS trainer connected to this phone
       const prevRiding = !!(live && live.session);
-      live = JSON.parse(e.data);
+      live = d;
       const riding = !!live.session;
       $('#liveDot').classList.toggle('hidden', !riding);
       if (view && view.onLive) view.onLive(live, prevRiding !== riding);
@@ -152,22 +155,23 @@
     const l = await api('/api/live').catch(() => live);
     const sessions = l.sessions || (l.session ? [l.session] : []), bikes = l.bikes || [];
     if (sessions.some(x => x.user.id === me.id)) { location.hash = '#ride'; return; }
-    const free = bikes.filter(b => !b.rider);
-    if (!bikes.length) return modal(`<h2>No bike set up yet</h2><p class="muted">An admin adds the bike (trainer + heart rate) on the Admin page.</p>
+    const free = bikes.filter(b => !b.rider), phoneOk = BJPhone.supported;
+    if (!bikes.length && !phoneOk) return modal(`<h2>No bike set up yet</h2><p class="muted">An admin adds the bike (trainer + heart rate) on the Admin page.</p>
         <div class="row">${me.is_admin ? '<a class="btn primary" href="#admin">Admin</a>' : ''}<button class="btn" id="c">Close</button></div>`, m => { m.querySelector('#c').onclick = closeModal; });
-    if (!free.length) {
+    if (!free.length && !phoneOk) {
       const who = sessions.map(x => esc(x.user.name)).join(' and ');
       return modal(`<h2>${who} ${sessions.length > 1 ? 'are' : 'is'} riding right now</h2><p class="muted">${bikes.length > 1 ? 'All bikes are in use' : 'There is only one bike'} – you can watch the ride live.</p>
         <div class="row"><a class="btn primary" href="#ride">Watch live</a><button class="btn" id="c">Close</button></div>`, m => { m.querySelector('#c').onclick = closeModal; });
     }
     // one bike: no choice; several: the rider's last bike is the favourite (then one that is awake)
-    let bikeId = (free.find(b => b.id === me.fav_bike) || free.find(b => b.trainer) || free[0]).id;
+    let lastPhone = false; try { lastPhone = localStorage.getItem('bj_last_bike') === 'phone'; } catch {}
+    let bikeId = !free.length || (phoneOk && lastPhone) ? 'phone' : (free.find(b => b.id === me.fav_bike) || free.find(b => b.trainer) || free[0]).id;
     const bikeInfo = b => `Trainer: ${b.trainer ? '<b style="color:var(--ok)">awake</b>' : b.bridge ? 'asleep – it wakes up when you start pedalling' : '<span class="err">bridge offline</span>'} ·
         Heart rate: ${b.hr_ant ? 'found (ANT+/Bluetooth)' : b.hr_mqtt ? 'strap (MQTT)' : 'not found yet'}`;
     modal(`<h2>${journeyId ? 'Ride ' + esc(routeName) : 'Free ride'}</h2>
       <p class="muted">Riding as <b>${esc(me.name)}</b>. Everything you ride now is logged for you.</p>
-      ${bikes.length > 1 ? `<h3>Which bike?</h3><div class="modes" id="bikes">${bikes.map(b => `<button class="btn ${b.id === bikeId ? 'on' : ''}" data-b="${b.id}" ${b.rider ? 'disabled' : ''}>
-        ${b.trainer ? '🟢' : '⚪'} ${esc(b.name)}${b.id === me.fav_bike ? ' ★' : ''}${b.rider ? ` <span class="muted">· ${esc(b.rider.name)}</span>` : ''}</button>`).join('')}</div>` : ''}
+      ${bikes.length > 1 || (phoneOk && bikeId === 'phone' && bikes.length) ? `<h3>Which bike?</h3><div class="modes" id="bikes">${bikes.map(b => `<button class="btn ${b.id === bikeId ? 'on' : ''}" data-b="${b.id}" ${b.rider ? 'disabled' : ''}>
+        ${b.trainer ? '🟢' : '⚪'} ${esc(b.name)}${b.id === me.fav_bike ? ' ★' : ''}${b.rider ? ` <span class="muted">· ${esc(b.rider.name)}</span>` : ''}</button>`).join('')}${phoneOk ? `<button class="btn ${bikeId === 'phone' ? 'on' : ''}" data-b="phone">📱 This phone</button>` : ''}</div>` : ''}
       ${journeyId && sp ? `<h3>Start from</h3><div class="startopts">
         <label><input type="radio" name="sp" value="${sp.posM}" ${sp.startM == null ? 'checked' : ''}> Where I left off <span class="muted">(km ${km(sp.posM)})</span></label>
         ${sp.posM > 0 ? `<label><input type="radio" name="sp" value="0"> From the start <span class="muted">(km 0)</span></label>` : ''}
@@ -178,6 +182,7 @@
       <div id="modeopt" class="row" style="margin-top:10px"></div>
       <p class="muted" id="modehelp"></p>
       <p class="muted" style="font-size:13px" id="bikeinfo"></p>
+      ${phoneOk ? `<p style="margin:4px 0 0"><a href="#" id="phonetoggle" class="muted" style="font-size:13px">📱 Connect sensors with this phone's Bluetooth</a></p><div id="phonepanel"></div>` : ''}
       <div class="row"><button class="btn primary big" id="go">▶ Start now</button><button class="btn" id="cancel">Cancel</button><span class="err" id="e"></span></div>`, m => {
       let mode = 'sim';
       const help = { sim: 'The trainer gets heavier uphill and lighter downhill, following the real road.', erg: 'The trainer holds a fixed power no matter how fast you pedal.',
@@ -190,9 +195,13 @@
       };
       setMode('sim');
       m.querySelectorAll('#modes .btn').forEach(b => b.onclick = () => setMode(b.dataset.m));
-      const setBike = id => { bikeId = id; m.querySelectorAll('#bikes .btn').forEach(b => b.classList.toggle('on', +b.dataset.b === id));
-        m.querySelector('#bikeinfo').innerHTML = bikeInfo(bikes.find(b => b.id === id)); };
-      m.querySelectorAll('#bikes .btn').forEach(b => b.onclick = () => setBike(+b.dataset.b)); setBike(bikeId);
+      const pp = m.querySelector('#phonepanel'); let ppShown = false;
+      const showPhone = () => { if (!pp || ppShown) return; ppShown = true; phonePanel(pp, bikeId === 'phone'); const t = m.querySelector('#phonetoggle'); if (t) t.parentNode.remove(); };
+      const setBike = id => { bikeId = id; m.querySelectorAll('#bikes .btn').forEach(b => b.classList.toggle('on', String(b.dataset.b) === String(id)));
+        m.querySelector('#bikeinfo').innerHTML = id === 'phone' ? 'This phone is the bridge: connect your trainer (or power meter) and heart-rate strap below.' : bikeInfo(bikes.find(b => b.id === id));
+        if (id === 'phone') { ppShown = false; if (pp) pp.innerHTML = ''; showPhone(); } };
+      m.querySelectorAll('#bikes .btn').forEach(b => b.onclick = () => setBike(b.dataset.b === 'phone' ? 'phone' : +b.dataset.b)); setBike(bikeId);
+      const pt = m.querySelector('#phonetoggle'); if (pt) pt.onclick = e => { e.preventDefault(); showPhone(); };
       m.querySelector('#cancel').onclick = closeModal;
       const spk = m.querySelector('#spkm'); if (spk) spk.onfocus = () => { m.querySelector('input[name=sp][value=custom]').checked = true; };
       m.querySelector('#go').onclick = async () => {
@@ -201,11 +210,39 @@
         if (spSel) startM = spSel.value === 'custom' ? Math.round(+m.querySelector('#spkm').value * 1000) : +spSel.value;
         try {
           await api('/api/ride/start', { method: 'POST', body: { bike_id: bikeId, journey_id: journeyId || null, mode, target: t ? +t.value : null, start_m: startM } });
-          me.fav_bike = bikeId;
+          if (bikeId !== 'phone') me.fav_bike = bikeId;
+          try { localStorage.setItem('bj_last_bike', bikeId === 'phone' ? 'phone' : 'bike'); } catch {}
           closeModal(); location.hash = '#ride'; go();
         } catch (e) { m.querySelector('#e').textContent = e.message; }
       };
     });
+  }
+
+  // ---- phone sensors (Web Bluetooth): connect / disconnect + live status. primary = the phone is the bike (show the trainer row)
+  function phonePanel(el, primary) {
+    const rows = [...(primary ? [['trainer', 'Trainer or power meter']] : []), ['hr', 'Heart-rate strap'], ['cadence', 'Cadence sensor (optional)']];
+    el.innerHTML = `<div class="phonepanel">${rows.map(([k, l]) => `<div class="pprow" data-k="${k}"><div><b>${l}</b><div class="muted" data-s></div></div><button class="btn small" data-c></button></div>`).join('')}
+      <div class="muted" style="font-size:12px">The page must stay open with the screen on – Bluetooth stops when the browser is closed.</div><div class="err" data-e></div></div>`;
+    let iv = null, off = null;
+    const draw = () => {
+      if (!el.isConnected) { clearInterval(iv); off && off(); return; }
+      const st = BJPhone.status(), v = st.values;
+      for (const [k] of rows) {
+        const r = el.querySelector(`[data-k=${k}]`), c = st[k];
+        const now = k === 'hr' ? (v.hr != null ? v.hr + ' bpm' : '') : k === 'cadence' ? (v.cadence != null ? v.cadence + ' rpm' : '')
+          : (v.power != null ? v.power + ' W · ' + (v.control ? 'resistance control' : 'read only') : '');
+        r.querySelector('[data-s]').textContent = !c ? 'not connected' : c.state === 'connected' ? `${c.name}${c.kind ? ' (' + c.kind + ')' : ''}${now ? ' · ' + now : ''}`
+          : c.state === 'lost' ? `${c.name} – connection lost, reconnecting…` : `${c.name} – connecting…`;
+        r.querySelector('[data-c]').textContent = c ? 'Disconnect' : 'Connect';
+      }
+    };
+    for (const [k] of rows) el.querySelector(`[data-k=${k}] [data-c]`).onclick = async () => {
+      const er = el.querySelector('[data-e]'); er.textContent = '';
+      if (BJPhone.status()[k]) BJPhone.disconnect(k);
+      else try { await BJPhone.connect(k); } catch (e) { if (e.name !== 'NotFoundError') er.textContent = 'Could not connect: ' + e.message; }
+      draw();
+    };
+    off = BJPhone.onChange(draw); iv = setInterval(draw, 1000); draw();
   }
 
   // ---- casting: button casts straight to the favourite, ▾ opens the device picker
@@ -415,6 +452,7 @@
             ${mine ? `<h3 style="margin-top:14px">Mode</h3><div class="modes" id="modes">${Object.entries(MODES).map(([k, v]) => `<button class="btn small" data-m="${k}">${v}</button>`).join('')}</div>
               <div id="tgtRow" class="row" style="margin-top:8px"></div>
               <h3 style="margin-top:14px">Hill feel <b id="hfv">${me.hill_feel}%</b></h3><input type="range" class="nice" id="hf" min="0" max="100" value="${me.hill_feel}" style="width:100%">
+              ${BJPhone.supported ? '<h3 style="margin-top:14px">📱 Phone sensors</h3><div id="dphone"></div>' : ''}
               <div class="row" style="margin-top:16px"><button class="btn danger" id="stop">Stop ride</button></div>` : `<p class="muted">You are watching this ride.</p>`}
             <div class="row" style="margin-top:14px"><button class="btn small" id="fol">Follow rider</button><button class="btn small" id="fs">⛶ Fullscreen</button></div>
             <label class="row" style="margin-top:12px;cursor:pointer"><input type="checkbox" id="snd"> Climb coach sounds</label>
@@ -453,6 +491,7 @@
         wireCast(main, main.querySelector('#castmsg'));
         if (mine) {
           main.querySelector('#stop').onclick = stopRide;
+          const dp = main.querySelector('#dphone'); if (dp) phonePanel(dp, s.bike.id < 0);
           main.querySelectorAll('#modes [data-m]').forEach(b => b.onclick = () => api('/api/ride/mode', { method: 'POST', body: { mode: b.dataset.m, target: b.dataset.m === 'erg' ? 130 : b.dataset.m === 'hr' ? Math.round(me.max_hr * 0.65) : null } }));
           const hf = main.querySelector('#hf');
           const fillHf = () => hf.style.background = `linear-gradient(to right, var(--accent) ${hf.value}%, var(--line) ${hf.value}%)`; fillHf();
