@@ -10,6 +10,7 @@ const token = () => env('TELEGRAM_BOT_TOKEN');
 const enabled = () => !!token();
 const ollamaUrl = () => (env('OLLAMA_URL') || '').replace(/\/+$/, '');
 const ollamaModel = () => env('OLLAMA_MODEL') || 'qwen3:4b-instruct';
+const coachName = () => env('COACH_NAME') || 'Coach';
 const MIN_RIDE_S = 5 * 60;          // shorter rides get no coaching message
 
 let log = console.log, botName = null, polling = false, pollToken = null;
@@ -187,7 +188,7 @@ const T = {
   en: {
     title: n => `🚴 <b>Ride summary – ${n}</b>`, week: 'Last 7 days', rides: 'rides', avgPrev: 'previous weeks avg', coach: 'Coach',
     zones: 'Heart-rate zones', safety: 'Take care', next: 'Next ride',
-    welcome: n => `Hi ${n}! 👋 I'm your Bike Journey coach. After every ride (5 min or longer) I'll send you a short summary and a tip or two here – only to you.\n\nSend /stop to disconnect.`,
+    welcome: n => `Hi ${n}! 👋 I'm ${esc(coachName())}, your Bike Journey coach. 🚴 After every ride (5 min or longer) I'll send you a short summary and a tip or two here – only to you.\n\nSend /stop to disconnect.`,
     help: 'I send you a summary after each ride. Send /stop to disconnect, or change settings in Bike Journey → Profile → AI coach.',
     flags: {
       hr_above_max: f => `Your heart rate reached ${f.maxHr} bpm, above the max of ${f.profileMaxHr} in your profile. If that was a real reading, update max HR in your profile; if you felt dizzy, chest pain or unwell, stop riding and talk to a doctor.`,
@@ -206,7 +207,7 @@ const T = {
   sv: {
     title: n => `🚴 <b>Passet – ${n}</b>`, week: 'Senaste 7 dagarna', rides: 'pass', avgPrev: 'snitt veckorna innan', coach: 'Coach',
     zones: 'Pulszoner', safety: 'Ta det försiktigt', next: 'Nästa pass',
-    welcome: n => `Hej ${n}! 👋 Jag är din Bike Journey-coach. Efter varje pass (5 min eller längre) skickar jag en kort summering och ett par tips hit, bara till dig.\n\nSkicka /stop för att koppla bort.`,
+    welcome: n => `Hej ${n}! 👋 Jag är ${esc(coachName())}, din Bike Journey-coach. 🚴 Efter varje pass (5 min eller längre) skickar jag en kort summering och ett par tips hit, bara till dig.\n\nSkicka /stop för att koppla bort.`,
     help: 'Jag skickar en summering efter varje pass. Skicka /stop för att koppla bort, eller ändra i Bike Journey → Profile → AI coach.',
     flags: {
       hr_above_max: f => `Pulsen nådde ${f.maxHr} slag/min, över maxpulsen ${f.profileMaxHr} i din profil. Var det ett riktigt värde, uppdatera maxpulsen. Kände du yrsel, bröstsmärta eller mådde dåligt: sluta cykla och prata med en läkare.`,
@@ -240,7 +241,7 @@ function factsBlock(f) {
 }
 
 // ---------------- LLM (local Ollama)
-const SYSTEM = `You are a kind, careful indoor-cycling coach for a family of hobby riders (all ages, not athletes).
+const SYSTEM = `You are NAME, a cheerful, kind and careful indoor-cycling coach for a family of hobby riders (all ages, not athletes).
 You get the facts of ONE finished ride on a smart trainer and the rider's recent history, as JSON.
 Write 3-5 short sentences of coaching, plain text only (no markdown, no lists, no headings, at most one emoji).
 Rules:
@@ -262,7 +263,7 @@ async function llm(f) {
   const lang = f.lang === 'sv' ? 'Swedish (simple, natural Swedish)' : 'English';
   const r = await fetch(ollamaUrl() + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(180000),
     body: JSON.stringify({ model: ollamaModel(), stream: false, keep_alive: '5m', options: { temperature: 0.5, num_ctx: 4096 },
-      messages: [{ role: 'system', content: SYSTEM.replace('LANGUAGE', lang).replace('SV', f.lang === 'sv' ? SV_WORDS : '') }, { role: 'user', content: `Rider: ${f.name}\nFacts: ${JSON.stringify(facts)}` }] }) });
+      messages: [{ role: 'system', content: SYSTEM.replace('NAME', coachName() === 'Coach' ? 'the coach' : coachName()).replace('LANGUAGE', lang).replace('SV', f.lang === 'sv' ? SV_WORDS : '') }, { role: 'user', content: `Rider: ${f.name}\nFacts: ${JSON.stringify(facts)}` }] }) });
   if (!r.ok) throw new Error('Ollama ' + r.status);
   const j = await r.json();
   let text = String((j.message && j.message.content) || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/[*#_`]/g, '').trim();
@@ -288,7 +289,7 @@ async function compose(rideId) {
   const { f } = a, l = L(f.lang);
   let coachText, source = 'llm';
   try { coachText = await llm(f); } catch (e) { log(`ai coach: ride ${rideId}: ${e.message} – rule-based text`); coachText = ruleText(f); source = 'rules'; }
-  let html = `${factsBlock(f)}\n\n<b>💬 ${l.coach}</b>\n${esc(coachText)}`;
+  let html = `${factsBlock(f)}\n\n<b>💬 ${esc(coachName() === 'Coach' ? l.coach : coachName())}</b>\n${esc(coachText)}`;
   if (f.safety.length) html += `\n\n<b>🛡 ${l.safety}</b>\n` + f.safety.map(k => '• ' + esc(l.flags[k](f))).join('\n');
   html += `\n\n<b>➡️ ${l.next}</b>\n${esc(l.nextTxt(f.next))}`;
   if (caution(f)) html += `\n<i>${esc(l.painNote)}</i>`;

@@ -13,6 +13,7 @@ const SETTINGS = [
   ['CAST_NAME', 'Default cast device name', 'Chromecast', false, ''],
   ['STRAVA_CLIENT_ID', 'Strava client ID', 'Strava', false, 'From strava.com/settings/api (callback domain = this app\'s host)'],
   ['STRAVA_CLIENT_SECRET', 'Strava client secret', 'Strava', true, ''],
+  ['COACH_NAME', 'Coach name', 'AI coach', false, 'The name the coach uses in Telegram, e.g. Pedro'],
   ['TELEGRAM_BOT_TOKEN', 'Telegram bot token', 'AI coach', true, 'A bot from @BotFather used ONLY by this app (it polls for /start). Riders connect their own chat in Profile.'],
   ['OLLAMA_URL', 'Ollama address', 'AI coach', false, 'Local LLM for the coaching text, e.g. http://192.168.1.20:11434 – empty = rule-based tips only'],
   ['OLLAMA_MODEL', 'Ollama model', 'AI coach', false, 'Default qwen3:4b-instruct'],
