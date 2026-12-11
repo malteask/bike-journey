@@ -397,8 +397,19 @@
   function routesAt(r, d) { const i = Math.min(r.points.length - 1, Math.round(d / (r.step || 30))); return [r.points[i][0], r.points[i][1]]; }
 
   // ---------------- RIDE view (live)
+  // keep the screen on while the live view is open (Screen Wake Lock; re-taken when the tab becomes visible again)
+  function keepAwake() {
+    let lock = null, on = true;
+    const take = async () => { if (!on || !('wakeLock' in navigator) || document.visibilityState !== 'visible' || lock) return;
+      try { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => { lock = null; }); } catch {} };
+    const vis = () => take();
+    document.addEventListener('visibilitychange', vis); take();
+    return () => { on = false; document.removeEventListener('visibilitychange', vis); if (lock) lock.release().catch(() => {}); lock = null; };
+  }
+
   views.ride = arg => {
     const main = $('#main');
+    cleanup.push(keepAwake());
     let lm = null, coach = null, riderEl = null, routeData = null, routeId = null, rider = null, lastDone = 0, lastPinAt = 0, lastOthers = 0, state = null, shown = null, lastNotice;
     let watch = +arg || null;   // #ride/<bike id>: watch that bike
     const allSess = () => live ? (live.sessions || (live.session ? [live.session] : [])) : [];

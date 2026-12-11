@@ -126,6 +126,10 @@
   }
   fetch('/api/auth').then(r => r.json()).then(a => { try { window._host = new URL(a.base).host; } catch {} }).catch(() => {});
   connect();
+  // keep the screen on when the TV view runs in a browser (tablet, laptop)
+  let wl = null; const wake = async () => { if (!('wakeLock' in navigator) || document.visibilityState !== 'visible' || wl) return;
+    try { wl = await navigator.wakeLock.request('screen'); wl.addEventListener('release', () => { wl = null; }); } catch {} };
+  document.addEventListener('visibilitychange', wake); wake();
 })();
 </script>
 </body>
