@@ -69,9 +69,64 @@ async function handleUpdate(up) {
     log(`ai coach: user ${u.id} linked a Telegram chat`);
     return send(chat, L(u.coach_lang).welcome(esc(u.name)));
   }
-  const u = await db.one('SELECT id, coach_lang FROM users WHERE tg_chat_id=?', [chat]);
-  if (/^\/stop\b/.test(text) && u) { await unlink(u.id); return; }
-  return send(chat, u ? L(u.coach_lang).help : 'Hi! Connect me from Bike Journey → Profile → AI coach → "Connect Telegram".');
+  const u = await db.one('SELECT id, name, coach_lang, ftp, max_hr, weight_kg FROM users WHERE tg_chat_id=?', [chat]);
+  if (!u) return send(chat, 'Hi! Connect me from Bike Journey → Profile → AI coach → "Connect Telegram".');
+  if (/^\/stop\b/.test(text)) { await unlink(u.id); return; }
+  if (/^\/new\b/.test(text)) { chats.delete(chat); return send(chat, 'Fresh start – ask me anything about your riding. 🚴'); }
+  if (text.startsWith('/')) return send(chat, L(u.coach_lang).help);
+  // a question: answered in the background so polling continues
+  ask(chat, u, text.slice(0, 1000)).catch(e => { log('ai coach question: ' + e.message); send(chat, "Sorry, I can't think right now – try again in a minute. 🙏").catch(() => {}); });
+}
+
+// ---------------- questions in the chat (with the rider's recent training as context)
+const chats = new Map();            // chat id -> { at, msgs: [{role, content}] } (short memory, in RAM only)
+const asked = new Map();            // user id -> timestamps (rate limit)
+const MAX_PER_DAY = 40;
+
+async function trainingContext(u) {
+  const rides = await db.q(`SELECT id, started_at, moving_s, distance_m, avg_power, max_power, avg_hr, max_hr, avg_cadence, hr_zones, route_name FROM rides
+    WHERE user_id=? AND ended_at IS NOT NULL AND moving_s >= 120 AND started_at >= DATE_SUB(NOW(), INTERVAL 42 DAY) ORDER BY started_at DESC LIMIT 15`, [u.id]);
+  const now = Date.now(), DAY = 864e5;
+  const ctx = { today: new Date().toISOString().slice(0, 10), rider: { name: u.name, ftp_w: u.ftp, max_hr: u.max_hr },
+    minutes_per_week: [0, 1, 2, 3].map(w => Math.round(rides.filter(r => { const d = now - new Date(r.started_at); return d >= w * 7 * DAY && d < (w + 1) * 7 * DAY; }).reduce((t, r) => t + r.moving_s, 0) / 60)),
+    recent_rides: rides.slice(0, 8).map(r => ({ date: new Date(r.started_at).toISOString().slice(0, 16).replace('T', ' '), days_ago: Math.floor((now - new Date(r.started_at)) / DAY),
+      minutes: Math.round(r.moving_s / 60), km: +(r.distance_m / 1000).toFixed(1), avg_w: r.avg_power ? Math.round(r.avg_power) : null, avg_hr: r.avg_hr ? Math.round(r.avg_hr) : null,
+      max_hr: r.max_hr, cadence: r.avg_cadence ? Math.round(r.avg_cadence) : null, hard_hr_share: Math.round(pct(r.hr_zones, 3) * 100) + '%' })) };
+  if (rides[0]) { const a = await analyse(rides[0].id); if (a) ctx.last_ride_flags = a.f.safety.map(k => T.en.flags[k](a.f)); }
+  return ctx;
+}
+
+const QA_SYSTEM = `You are NAME, a cheerful, kind and careful indoor-cycling coach for a family of hobby riders (all ages, not athletes), chatting on Telegram.
+You know the rider's recent training (JSON below). Answer their question briefly: 2-6 short sentences, plain text, no markdown, at most one emoji.
+Rules:
+- Use the training data when it helps (e.g. how many days since the last hard ride, minutes per week). Do not invent numbers that are not in it.
+- Safety first, push gently: progress about 10 % per week at most, at least 1-2 rest days per week, easy days after hard ones, never ride through pain.
+- Rest advice: after an easy ride you can ride again the next day; after a hard ride 1-2 easy or rest days; sore joints/tendons (not just tired muscles) = rest until it is gone.
+- If they mention chest pain, fainting, dizziness, an irregular heartbeat, shortness of breath at rest, or an injury that does not get better: tell them to stop training and see a doctor (call 112 for chest pain or fainting). No diagnoses.
+- No advice about weight loss, dieting or body shape beyond "eat and drink enough to recover".
+- If the question has nothing to do with cycling, training, recovery or health, say kindly that you are their cycling coach and only help with that.
+- Reply in the language the rider writes in.
+Training data: `;
+
+async function ask(chat, u, text) {
+  const now = Date.now(), list = (asked.get(u.id) || []).filter(t => now - t < 864e5);
+  if (list.length >= MAX_PER_DAY) return send(chat, "That's a lot of questions for one day – let's continue tomorrow. 😊");
+  list.push(now); asked.set(u.id, list);
+  if (!ollamaUrl()) return send(chat, L(u.coach_lang).help);
+  tg('sendChatAction', { chat_id: chat, action: 'typing' }).catch(() => {});
+  let c = chats.get(chat); if (!c || now - c.at > 2 * 3600e3) c = { msgs: [] };   // forget a conversation after 2 h quiet
+  c.at = now; c.msgs.push({ role: 'user', content: text }); c.msgs = c.msgs.slice(-10); chats.set(chat, c);
+  const sys = QA_SYSTEM.replace('NAME', coachName() === 'Coach' ? 'the coach' : coachName()) + JSON.stringify(await trainingContext(u));
+  const r = await fetch(ollamaUrl() + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(180000),
+    body: JSON.stringify({ model: ollamaModel(), stream: false, keep_alive: '5m', options: { temperature: 0.5, num_ctx: 6144 }, messages: [{ role: 'system', content: sys }, ...c.msgs] }) });
+  if (!r.ok) throw new Error('Ollama ' + r.status);
+  const j = await r.json();
+  let answer = String((j.message && j.message.content) || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/[*#_`]/g, '').trim().slice(0, 1500);
+  if (answer.length < 2) throw new Error('empty answer');
+  if (/all out|no pain|push through (the )?pain|ignore (the )?pain/i.test(answer)) answer = 'Good question! My rule: build up slowly (about 10 % more per week), take at least 1-2 rest days a week, and never ride through pain. 🙂';
+  c.msgs.push({ role: 'assistant', content: answer });
+  log(`ai coach: answered a question from user ${u.id}`);
+  return send(chat, esc(answer));
 }
 
 // long polling (this bot must not be used by another program that also polls)
@@ -188,8 +243,8 @@ const T = {
   en: {
     title: n => `🚴 <b>Ride summary – ${n}</b>`, week: 'Last 7 days', rides: 'rides', avgPrev: 'previous weeks avg', coach: 'Coach',
     zones: 'Heart-rate zones', safety: 'Take care', next: 'Next ride',
-    welcome: n => `Hi ${n}! 👋 I'm ${esc(coachName())}, your Bike Journey coach. 🚴 After every ride (5 min or longer) I'll send you a short summary and a tip or two here – only to you.\n\nSend /stop to disconnect.`,
-    help: 'I send you a summary after each ride. Send /stop to disconnect, or change settings in Bike Journey → Profile → AI coach.',
+    welcome: n => `Hi ${n}! 👋 I'm ${esc(coachName())}, your Bike Journey coach. 🚴 After every ride (5 min or longer) I'll send you a short summary and a tip or two here – only to you. You can also ask me questions about your training any time.\n\nSend /stop to disconnect.`,
+    help: 'I send you a summary after each ride, and you can ask me anything about your training, e.g. "How long should I rest?" Send /new to start a fresh conversation, /stop to disconnect.',
     flags: {
       hr_above_max: f => `Your heart rate reached ${f.maxHr} bpm, above the max of ${f.profileMaxHr} in your profile. If that was a real reading, update max HR in your profile; if you felt dizzy, chest pain or unwell, stop riding and talk to a doctor.`,
       hr_near_max: f => `You touched ${f.maxHr} bpm, close to your max. That is fine now and then, but not every ride.`,
