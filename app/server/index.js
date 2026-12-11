@@ -11,6 +11,7 @@ const routes = require('./routes');
 const { RideEngine, computeEfforts, parseSegs } = require('./ride');
 const { HA } = require('./ha');
 const strava = require('./strava');
+const aicoach = require('./aicoach');
 const config = require('./config');
 const { execFile } = require('child_process');
 
@@ -37,15 +38,18 @@ const checkWsToken = t => { const [u, e, s] = String(t || '').split('.'); return
 const hex = (v, d) => /^#[0-9a-fA-F]{6}$/.test(String(v)) ? String(v) : d;
 const MAP_DEFAULTS = { route: '#2bb3ff', done: '#3ccf7a', pitch: 30, zoom: 16.6, rider: 100 };
 const mapPrefs = u => { let m = {}; try { m = typeof u.map_colors === 'string' ? JSON.parse(u.map_colors) : (u.map_colors || {}); } catch {} return Object.assign({}, MAP_DEFAULTS, m || {}); };
-const SECRET_COLS = ['strava_access', 'strava_refresh', 'strava_expires', 'sub'];
-const publicUser = u => { const o = { ...u }; try { o.map_colors = mapPrefs(u); } catch { o.map_colors = mapPrefs({}); } for (const k of SECRET_COLS) delete o[k]; o.strava_connected = !!u.strava_refresh; return o; };
+const SECRET_COLS = ['strava_access', 'strava_refresh', 'strava_expires', 'sub', 'tg_chat_id', 'tg_link_code', 'tg_link_exp'];
+const publicUser = u => { const o = { ...u }; try { o.map_colors = mapPrefs(u); } catch { o.map_colors = mapPrefs({}); } for (const k of SECRET_COLS) delete o[k]; o.strava_connected = !!u.strava_refresh; o.telegram_connected = !!u.tg_chat_id; return o; };
 const parseUser = u => u && ({ ...u, avatar: typeof u.avatar === 'string' ? JSON.parse(u.avatar) : (u.avatar || defaultAvatar()) });
 
 async function main() {
   await db.init({ host: env('DB_HOST', '127.0.0.1'), port: +env('DB_PORT', 3306), user: env('DB_USER'), password: env('DB_PASSWORD'), database: env('DB_NAME', 'bike_journey') });
   await strava.ensureColumns();
+  await aicoach.ensureColumns();
   await config.load();   // admin-page settings override .env
   log('database ready' + (strava.enabled() ? ' (Strava enabled)' : ''));
+  aicoach.start(log);
+  config.onChange(ch => { if (ch.includes('TELEGRAM_BOT_TOKEN')) aicoach.start(log); });
 
   const ha = new HA({ url: env('HA_URL'), token: env('HA_TOKEN'), hrEntity: env('HA_HR_ENTITY', ''), mqttUrl: env('MQTT_URL'), log });
   const userSockets = new Map();   // user id -> open WebSockets (to send trainer commands to a phone acting as the bridge)
@@ -57,6 +61,7 @@ async function main() {
         if (strava.enabled() && u && u.strava_refresh && u.strava_auto && s.rideDist > 100) strava.upload(s.rideId, log).catch(e => log('strava auto upload ' + e.message));
       } catch (e) { log('strava ' + e.message); }
       try { const u = parseUser(await db.one('SELECT * FROM users WHERE id=?', [s.user.id])); await ha.publishUser(u); } catch (e) { log('ha publish ' + e.message); }
+      aicoach.afterRide(s.rideId).catch(e => log(`ai coach: ride ${s.rideId}: ${e.message}`));
     },
   });
   // keep the Home Assistant scoreboard live: totals of everyone riding right now, every 30 s (rides are saved every 10 s)
@@ -220,7 +225,7 @@ async function main() {
 
   // ---------- API
   app.get('/api/me', auth, wrap(async (req, res) => res.json({ ...publicUser(req.user),
-    fav_bike: ((await db.one('SELECT bike_id FROM rides WHERE user_id=? AND bike_id IS NOT NULL ORDER BY id DESC LIMIT 1', [req.user.id])) || {}).bike_id || null,   /* last bike = favourite */ auth_mode: AUTH_MODE, cast_enabled: !!castEnabled, cast_fav: userCast(req.user) || castDefault(), strava_enabled: strava.enabled(), is_admin: isAdmin(req.user), ws_token: wsToken(req.user.id), avatar_types: AVATAR_TYPES, colors: COLORS, tv_url: `${BASE}/tv?key=${TV_KEY}` })));
+    fav_bike: ((await db.one('SELECT bike_id FROM rides WHERE user_id=? AND bike_id IS NOT NULL ORDER BY id DESC LIMIT 1', [req.user.id])) || {}).bike_id || null,   /* last bike = favourite */ auth_mode: AUTH_MODE, cast_enabled: !!castEnabled, cast_fav: userCast(req.user) || castDefault(), strava_enabled: strava.enabled(), coach_enabled: aicoach.enabled(), is_admin: isAdmin(req.user), ws_token: wsToken(req.user.id), avatar_types: AVATAR_TYPES, colors: COLORS, tv_url: `${BASE}/tv?key=${TV_KEY}` })));
   app.put('/api/me', auth, wrap(async (req, res) => {
     const b = req.body, u = req.user;
     const av = b.avatar && AVATAR_TYPES.includes(b.avatar.type) ? JSON.stringify({
@@ -233,6 +238,8 @@ async function main() {
       num(b.weight_kg, u.weight_kg, 25, 200), num(b.ftp, u.ftp, 50, 600), num(b.max_hr, u.max_hr, 120, 230),
       ['auto', 'ant', 'ble'].includes(b.hr_source) ? b.hr_source : u.hr_source, num(b.hill_feel, u.hill_feel, 0, 100), u.id]);
     if (b.strava_auto !== undefined) await db.q('UPDATE users SET strava_auto=? WHERE id=?', [b.strava_auto ? 1 : 0, u.id]);
+    if (b.coach_on !== undefined) await db.q('UPDATE users SET coach_on=? WHERE id=?', [b.coach_on ? 1 : 0, u.id]);
+    if (['en', 'sv'].includes(b.coach_lang)) await db.q('UPDATE users SET coach_lang=? WHERE id=?', [b.coach_lang, u.id]);
     if (b.map_colors) {
       const m = b.map_colors, cur = publicUser(u).map_colors, n = (v, d, lo, hi) => isFinite(+v) ? Math.max(lo, Math.min(hi, +v)) : d;
       await db.q('UPDATE users SET map_colors=? WHERE id=?', [JSON.stringify({ route: hex(m.route, cur.route), done: hex(m.done, cur.done),
@@ -498,6 +505,14 @@ async function main() {
     const url = String(req.body.url || '').replace(/^ws/, 'http').replace(/\/+$/, '') + '/health';
     try { const r = await fetch(url, { signal: AbortSignal.timeout(4000) }); const j = await r.json(); res.json({ ok: true, trainer: j.trainer.connected, hr: j.hr.connected }); }
     catch (e) { res.json({ ok: false, error: e.message }); }
+  }));
+  // AI coach: link the rider's own Telegram chat, unlink, send a ride's summary (again)
+  app.post('/api/telegram/link', auth, wrap(async (req, res) => res.json({ url: await aicoach.linkUrl(req.user.id) })));
+  app.delete('/api/telegram', auth, wrap(async (req, res) => { await aicoach.unlink(req.user.id); res.json({ ok: true }); }));
+  app.post('/api/rides/:id/coach', auth, wrap(async (req, res) => {
+    const r = await db.one('SELECT id FROM rides WHERE id=? AND user_id=?', [+req.params.id, req.user.id]);
+    if (!r) return res.status(404).json({ error: 'Ride not found' });
+    res.json(await aicoach.afterRide(r.id, { force: true }));
   }));
   app.delete('/api/strava', auth, wrap(async (req, res) => { await strava.disconnect(req.user.id); res.json({ ok: true }); }));
   app.post('/api/rides/:id/strava', auth, wrap(async (req, res) => {

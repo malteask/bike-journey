@@ -878,7 +878,8 @@
           <div class="set col"><div><b>Hill feel</b> <span class="muted">– how much of the real grade the trainer gives you</span></div>
             <div class="row"><input id="hf" class="nice" type="range" min="0" max="100" value="${me.hill_feel}" style="flex:1"><b id="hfv" style="width:48px;text-align:right">${me.hill_feel}%</b></div></div>
           </div>
-        <h2 style="margin-top:22px">Strava</h2><div id="strava"></div></div></div>
+        <h2 style="margin-top:22px">Strava</h2><div id="strava"></div>
+        <h2 style="margin-top:22px">AI coach</h2><div id="aicoach"></div></div></div>
       <div class="savebar" id="msg">Changes are saved automatically</div>`;
     main.querySelector('#hrs').value = me.hr_source;
     wireSteppers(main);
@@ -890,6 +891,26 @@
       sv.querySelector('#sdis').onclick = async () => { if (confirm('Disconnect Strava?')) { await api('/api/strava', { method: 'DELETE' }); Object.assign(me, await api('/api/me')); views.profile(); } };
       sv.querySelector('#sauto').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { strava_auto: e.target.checked } })); };
     } else sv.innerHTML = `<p class="muted">Connect your own Strava account to upload your rides.</p><a class="btn strava" href="/auth/strava">Connect with Strava</a>`;
+    const ac = main.querySelector('#aicoach');
+    if (!me.coach_enabled) ac.innerHTML = '<p class="muted">The AI coach is not switched on yet (the admin needs to add a Telegram bot).</p>';
+    else if (me.telegram_connected) {
+      ac.innerHTML = `<div class="set"><div><b>Telegram connected${me.tg_name ? ' (' + esc(me.tg_name) + ')' : ''}</b><div class="muted">After each ride (5 min or more) you get a summary and gentle tips in your own chat</div></div><button class="btn small" id="tgdis">Disconnect</button></div>
+        <label class="row" style="margin-top:10px;cursor:pointer"><input type="checkbox" id="coachon" ${me.coach_on ? 'checked' : ''}> Send me a summary after every ride</label>
+        <div class="set" style="margin-top:8px"><div><b>Language</b></div><select id="coachlang" class="nice"><option value="en">English</option><option value="sv">Svenska</option></select></div>`;
+      ac.querySelector('#coachlang').value = me.coach_lang || 'en';
+      ac.querySelector('#tgdis').onclick = async () => { if (confirm('Disconnect Telegram?')) { await api('/api/telegram', { method: 'DELETE' }); Object.assign(me, await api('/api/me')); views.profile(); } };
+      ac.querySelector('#coachon').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { coach_on: e.target.checked } })); };
+      ac.querySelector('#coachlang').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { coach_lang: e.target.value } })); };
+    } else {
+      ac.innerHTML = `<p class="muted">Get a summary and gentle, safe tips after each ride, sent to your own Telegram chat (nobody else sees it).</p><button class="btn primary" id="tglink">Connect Telegram</button><p class="muted hidden" id="tghint" style="margin-top:8px">Press <b>Start</b> in Telegram, then come back here.</p>`;
+      ac.querySelector('#tglink').onclick = async () => {
+        const w = window.open('', '_blank');
+        try { const r = await api('/api/telegram/link', { method: 'POST' }); if (w) w.location = r.url; else location.href = r.url; ac.querySelector('#tghint').classList.remove('hidden');
+          const poll = setInterval(async () => { if (!document.body.contains(ac)) return clearInterval(poll); const m = await api('/api/me'); if (m.telegram_connected) { clearInterval(poll); Object.assign(me, m); views.profile(); } }, 3000);
+          cleanup.push(() => clearInterval(poll));
+        } catch (e) { if (w) w.close(); alert(e.message); }
+      };
+    }
     loadSuggestions(main.querySelector('#sugg'), (k, v, b) => { main.querySelector('#' + k).value = v; b.textContent = 'Saved ✓'; b.disabled = true; profileSave(); });
     const pv = BJAvatar.AnimatedRider(main.querySelector('#pv'), av, 300); pv.update({ cadence: 70, speed: 25 });
     cleanup.push(() => pv.stop());
