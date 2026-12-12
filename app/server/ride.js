@@ -217,20 +217,23 @@ class RideEngine {
   // scoreboard (distance): tell the rider when they take first place during this ride
   async checkLead(s) {
     const periods = [['last 7 days', 'r.started_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)'], ['last 30 days', 'r.started_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)'], ['all time', '1=1']];
-    const won = []; let passed = null;
+    // every overtake counts: the rider moves up a place (rank = 1 + riders ahead) and we name who was passed
+    const ups = [];
     s.lead = s.lead || {};
     for (const [label, cond] of periods) {
       const rows = await db.q(`SELECT r.user_id, u.name, SUM(r.distance_m) d FROM rides r JOIN users u ON u.id=r.user_id WHERE ${cond} AND r.id<>? GROUP BY r.user_id, u.name`, [s.rideId]);
       const mine = +((rows.find(r => r.user_id === s.user.id) || {}).d || 0) + s.rideDist;
-      const top = rows.filter(r => r.user_id !== s.user.id).sort((a, b) => b.d - a.d)[0];
-      const first = !top || mine > +top.d;
-      if (s.lead[label] === undefined) { s.lead[label] = first; continue; }   // first check of the ride = starting point
-      if (first && !s.lead[label] && top && +top.d > 0) { won.push(label); passed = passed || top.name; }
-      s.lead[label] = first;
+      const ahead = rows.filter(r => r.user_id !== s.user.id && +r.d > mine);
+      const now = { rank: ahead.length + 1, ahead: new Set(ahead.map(r => r.user_id)) };
+      const before = s.lead[label]; s.lead[label] = now;
+      if (!before || typeof before !== 'object') continue;   // first check of the ride = starting point
+      const passedRows = rows.filter(r => before.ahead.has(r.user_id) && !now.ahead.has(r.user_id) && +r.d > 0).sort((a, b) => b.d - a.d);
+      if (now.rank < before.rank && passedRows.length) ups.push({ label, rank: now.rank, passed: passedRows[0].name });
     }
-    if (!won.length) return;
-    s.notice = { id: Date.now(), kind: 'lead', periods: won, passed };
-    this.log(`ride ${s.rideId}: ${s.user.username} took first place (${won.join(', ')}), passing ${passed}`);
+    if (!ups.length) return;
+    const best = Math.min(...ups.map(u => u.rank)), top = ups.filter(u => u.rank === best);
+    s.notice = { id: Date.now(), kind: 'lead', rank: best, periods: top.map(u => u.label), passed: top[0].passed };
+    this.log(`ride ${s.rideId}: ${s.user.username} moved up to #${best} (${s.notice.periods.join(', ')}), passing ${s.notice.passed}`);
     this.emit();
   }
 

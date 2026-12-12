@@ -113,10 +113,13 @@
     };
   }
   // the scoreboard "took first place" notice, for the rider themself or for people watching
+  const ORD = ['', 'first', 'second', 'third'];
   Coach.leadHtml = (n, isMe, esc) => {
     const per = n.periods.length === 3 ? 'all lists' : n.periods.join(' and ');
-    return `<div class="ctitle big">🏆 ${isMe ? "You're #1!" : esc(n.name || '') + ' takes the lead!'}</div>
-      <div class="csub">${isMe ? 'You just passed' : 'Just passed'} ${esc(n.passed || '')} – first place for ${per}</div>`;
+    const r = n.rank || 1, place = ORD[r] || r + 'th', who = esc(n.name || '');
+    const title = r === 1 ? `🏆 ${isMe ? "You're #1!" : who + ' takes the lead!'}` : `⬆️ ${isMe ? `You're #${r}!` : `${who} moves up to #${r}!`}`;
+    return `<div class="ctitle big">${title}</div>
+      <div class="csub">${isMe ? 'You just passed' : 'Just passed'} ${esc(n.passed || '')} – ${place} place for ${per}</div>`;
   };
   window.BJCoach = Coach;
   window.BJCoach.findClimbs = findClimbs;
