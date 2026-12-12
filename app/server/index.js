@@ -241,7 +241,6 @@ async function main() {
     if (b.strava_auto !== undefined) await db.q('UPDATE users SET strava_auto=? WHERE id=?', [b.strava_auto ? 1 : 0, u.id]);
     if (b.coach_on !== undefined) await db.q('UPDATE users SET coach_on=? WHERE id=?', [b.coach_on ? 1 : 0, u.id]);
     if (b.live_tips !== undefined) await db.q('UPDATE users SET live_tips=? WHERE id=?', [b.live_tips ? 1 : 0, u.id]);
-    if (['en', 'sv'].includes(b.coach_lang)) await db.q('UPDATE users SET coach_lang=? WHERE id=?', [b.coach_lang, u.id]);
     if (b.map_colors) {
       const m = b.map_colors, cur = publicUser(u).map_colors, n = (v, d, lo, hi) => isFinite(+v) ? Math.max(lo, Math.min(hi, +v)) : d;
       await db.q('UPDATE users SET map_colors=? WHERE id=?', [JSON.stringify({ route: hex(m.route, cur.route), done: hex(m.done, cur.done),

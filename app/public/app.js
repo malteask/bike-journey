@@ -903,17 +903,14 @@
     else if (me.telegram_connected) {
       ac.innerHTML = `<div class="set"><div><b>Telegram connected${me.tg_name ? ' (' + esc(me.tg_name) + ')' : ''}</b><div class="muted">After each ride (5 min or more) you get a summary and gentle tips in your own chat</div></div><button class="btn small" id="tgdis">Disconnect</button></div>
         <label class="row" style="margin-top:10px;cursor:pointer"><input type="checkbox" id="coachon" ${me.coach_on ? 'checked' : ''}> Send me a summary after every ride</label>
-        <div style="margin-top:6px">${liveTipsRow}</div>
-        <div class="set" style="margin-top:8px"><div><b>Language</b></div><select id="coachlang" class="nice"><option value="en">English</option><option value="sv">Svenska</option></select></div>`;
-      ac.querySelector('#coachlang').value = me.coach_lang || 'en'; wireLiveTips();
+        <div style="margin-top:6px">${liveTipsRow}</div>`;
+      wireLiveTips();
       ac.querySelector('#tgdis').onclick = async () => { if (confirm('Disconnect Telegram?')) { await api('/api/telegram', { method: 'DELETE' }); Object.assign(me, await api('/api/me')); views.profile(); } };
       ac.querySelector('#coachon').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { coach_on: e.target.checked } })); };
-      ac.querySelector('#coachlang').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { coach_lang: e.target.value } })); };
     } else {
-      ac.innerHTML = `${liveTipsRow}<div class="set" style="margin-top:8px"><div><b>Language</b></div><select id="coachlang" class="nice"><option value="en">English</option><option value="sv">Svenska</option></select></div>
+      ac.innerHTML = `${liveTipsRow}
         <p class="muted" style="margin-top:10px">Get a summary and gentle, safe tips after each ride, sent to your own Telegram chat (nobody else sees it).</p><button class="btn primary" id="tglink">Connect Telegram</button><p class="muted hidden" id="tghint" style="margin-top:8px">Press <b>Start</b> in Telegram, then come back here.</p>`;
-      wireLiveTips(); ac.querySelector('#coachlang').value = me.coach_lang || 'en';
-      ac.querySelector('#coachlang').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { coach_lang: e.target.value } })); };
+      wireLiveTips();
       ac.querySelector('#tglink').onclick = async () => {
         const w = window.open('', '_blank');
         try { const r = await api('/api/telegram/link', { method: 'POST' }); if (w) w.location = r.url; else location.href = r.url; ac.querySelector('#tghint').classList.remove('hidden');
