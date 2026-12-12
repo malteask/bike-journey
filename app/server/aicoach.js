@@ -110,7 +110,7 @@ Rules:
 - If they mention chest pain, fainting, dizziness, an irregular heartbeat, shortness of breath at rest, or an injury that does not get better: tell them to stop training and see a doctor (call 112 for chest pain or fainting). No diagnoses.
 - No advice about weight loss, dieting or body shape beyond "eat and drink enough to recover".
 - If the question has nothing to do with cycling, training, recovery or health, say kindly that you are their cycling coach and only help with that.
-- Always reply in English.
+- Reply in the language the rider writes in.
 Training data: `;
 
 async function ask(chat, u, text) {
@@ -183,7 +183,7 @@ async function analyse(rideId) {
   const similar = hist.filter(x => x.avg_power && Math.abs(x.moving_s - r.moving_s) < Math.max(600, r.moving_s * 0.4)).slice(0, 8);
   const best20Before = Math.max(0, ...hist.map(x => x.best_20m || 0));
   const f = {
-    name: u.name, lang: 'en', route: r.route_name, mode: r.mode,
+    name: u.name, lang: u.coach_lang || 'en', route: r.route_name, mode: r.mode,
     minutes: Math.round(r.moving_s / 60), km: +(r.distance_m / 1000).toFixed(1), kj: Math.round(r.energy_j / 1000), ascent: Math.round(r.ascent_m || 0),
     avgPower: r.avg_power ? Math.round(r.avg_power) : null, maxPower: r.max_power, wkg: r.avg_power && u.weight_kg ? +(r.avg_power / u.weight_kg).toFixed(2) : null,
     avgHr: r.avg_hr ? Math.round(r.avg_hr) : null, maxHr: r.max_hr, profileMaxHr: u.max_hr, ftp: u.ftp,
@@ -269,8 +269,27 @@ const T = {
       same: `About the same as today, ${n.minutes} min at an easy pace. Make riding a habit first.`, build: `Up to ${n.minutes} min at an easy, steady pace, only a little more than today.` }[n.kind]),
     painNote: 'Pain (not just tired legs) = stop and rest.',
   },
+  sv: {
+    title: n => `🚴 <b>Passet – ${n}</b>`, week: 'Senaste 7 dagarna', rides: 'pass', avgPrev: 'snitt veckorna innan', coach: 'Coach',
+    zones: 'Pulszoner', safety: 'Ta det försiktigt', next: 'Nästa pass',
+    welcome: n => `Hej ${n}! 👋 Jag är ${esc(coachName())}, din Bike Journey-coach. 🚴 Efter varje pass (5 min eller längre) skickar jag en kort summering och ett par tips hit, bara till dig.\n\nSkicka /stop för att koppla bort.`,
+    help: 'Jag skickar en summering efter varje pass. Skicka /stop för att koppla bort, eller ändra i Bike Journey → Profile → AI coach.',
+    flags: {
+      hr_above_max: f => `Pulsen nådde ${f.maxHr} slag/min, över maxpulsen ${f.profileMaxHr} i din profil. Var det ett riktigt värde, uppdatera maxpulsen. Kände du yrsel, bröstsmärta eller mådde dåligt: sluta cykla och prata med en läkare.`,
+      hr_near_max: f => `Du var uppe i ${f.maxHr} slag/min, nära din maxpuls. Det är okej ibland, men inte varje pass.`,
+      very_hard: () => 'En stor del av passet var väldigt hårt. Hårda pass behöver lugna dagar efteråt för att ge effekt.',
+      load_jump: f => `Du har cyklat ${f.weekMin} min de senaste 7 dagarna, mot ungefär ${f.prevWeekAvgMin} min/vecka innan. Öka högst runt 10 % per vecka, annars kan senor och knän bli överbelastade.`,
+      new_and_much: () => 'Det är mycket cykling för att precis ha börjat. Bygg upp lugnt under några veckor.',
+      no_rest: f => `Nu blev det ${f.streak} dagar i rad. Kroppen blir starkare på vilodagarna, så ta en.`,
+      low_cadence: f => `Låg kadens (${f.cadence} rpm) mot motstånd sliter på knäna. Prova lägre motstånd och 80–90 rpm.`,
+      long_ride: () => 'Långt pass! Drick och ät något med kolhydrater och protein inom en timme.',
+    },
+    nextTxt: n => ({ rest: 'Vilodag eller en väldigt lugn tur på 20–30 min. 😌', easy: `Lugnt pass, ca ${n.minutes} min, där du kan prata hela tiden (zon 1–2).`,
+      same: `Ungefär som idag, ${n.minutes} min i lugnt tempo. Gör cyklingen till en vana först.`, build: `Upp till ${n.minutes} min i lugnt, jämnt tempo, bara lite mer än idag.` }[n.kind]),
+    painNote: 'Smärta (inte bara trötta ben) = sluta och vila.',
+  },
 };
-const L = () => T.en;   // all texts are in English
+const L = lang => T[lang] || T.en;
 const hm = m => m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min` : `${m} min`;
 
 function factsBlock(f) {
@@ -299,16 +318,17 @@ Rules:
 - Do not give medical diagnoses. Do not talk about weight loss or body shape.
 - Write in LANGUAGE.SV`;
 
+const SV_WORDS = ` Use these Swedish words: cadence = kadens (varv per minut), heart rate = puls, power = effekt (watt), zone 2 = zon 2 (lugnt tempo där du kan prata), warm-up = uppvärmning, cool-down = nedvarvning, ride/session = pass, resistance = motstånd, rest day = vilodag. Use short simple sentences and address the rider as "du".`;
 
 async function llm(f) {
   if (!ollamaUrl()) throw new Error('OLLAMA_URL not set');
   const facts = { ...f }; delete facts.lang; delete facts.hrZones; delete facts.pwZones; delete facts.name; delete facts.next; facts.safety = f.safety.map(k => T.en.flags[k](f));
   facts.hardHrShare = Math.round(f.hardHrShare * 100) + '%'; facts.hardPwShare = Math.round(f.hardPwShare * 100) + '%';
   if (f.z2Share != null) facts.easyHrShare = Math.round(f.z2Share * 100) + '%'; delete facts.z2Share;
-  const lang = 'English';
+  const lang = f.lang === 'sv' ? 'Swedish (simple, natural Swedish)' : 'English';
   const r = await fetch(ollamaUrl() + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(180000),
     body: JSON.stringify({ model: ollamaModel(), stream: false, keep_alive: '5m', options: { temperature: 0.5, num_ctx: 4096 },
-      messages: [{ role: 'system', content: SYSTEM.replace('NAME', coachName() === 'Coach' ? 'the coach' : coachName()).replace('LANGUAGE', lang).replace('SV', '') }, { role: 'user', content: `Rider: ${f.name}\nFacts: ${JSON.stringify(facts)}` }] }) });
+      messages: [{ role: 'system', content: SYSTEM.replace('NAME', coachName() === 'Coach' ? 'the coach' : coachName()).replace('LANGUAGE', lang).replace('SV', f.lang === 'sv' ? SV_WORDS : '') }, { role: 'user', content: `Rider: ${f.name}\nFacts: ${JSON.stringify(facts)}` }] }) });
   if (!r.ok) throw new Error('Ollama ' + r.status);
   const j = await r.json();
   let text = String((j.message && j.message.content) || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/[*#_`]/g, '').trim();
@@ -319,13 +339,13 @@ async function llm(f) {
 
 // rule-based text when the LLM is not available
 function ruleText(f) {
-  const p = [];
-  if (f.best20 && f.best20Before && f.best20 > f.best20Before) p.push(`New best 20-minute power: ${f.best20} W! 🎉`);
-  else if (f.prevWeekAvgMin && f.weekMin > f.prevWeekAvgMin) p.push('Nice work, you have ridden more than usual this week.');
-  else p.push('Well done, every ride counts!');
-  if (f.cadence && f.cadence < 75) p.push('Try spinning a bit faster (80–90 rpm) with less resistance.');
-  else if (f.z2Share != null && f.z2Share < 0.5) p.push('Spend more time at an easy pace (zone 2) where you can talk. That builds your base.');
-  else p.push('Start and finish the next ride with 5 easy minutes.');
+  const sv = f.lang === 'sv', p = [];
+  if (f.best20 && f.best20Before && f.best20 > f.best20Before) p.push(sv ? `Nytt bästa 20-minuterssnitt: ${f.best20} W! 🎉` : `New best 20-minute power: ${f.best20} W! 🎉`);
+  else if (f.prevWeekAvgMin && f.weekMin > f.prevWeekAvgMin) p.push(sv ? 'Bra jobbat, du har cyklat mer än vanligt den här veckan.' : 'Nice work, you have ridden more than usual this week.');
+  else p.push(sv ? 'Bra jobbat med passet, varje pass räknas!' : 'Well done, every ride counts!');
+  if (f.cadence && f.cadence < 75) p.push(sv ? 'Prova att trampa lite snabbare (80–90 rpm) med lägre motstånd.' : 'Try spinning a bit faster (80–90 rpm) with less resistance.');
+  else if (f.z2Share != null && f.z2Share < 0.5) p.push(sv ? 'Lägg mer tid i lugnt tempo (zon 2), där du kan prata. Det bygger grundkonditionen.' : 'Spend more time at an easy pace (zone 2) where you can talk. That builds your base.');
+  else p.push(sv ? 'Börja och sluta nästa pass med 5 lugna minuter.' : 'Start and finish the next ride with 5 easy minutes.');
   return p.join(' ');
 }
 
@@ -389,6 +409,20 @@ const LIVE = {
     praiseMore: (w, u) => `${w} W is more than your usual ${u} W`,
     praiseCad: c => `great cadence at ${c} rpm`, praiseZ2: () => 'nice steady endurance pace', praiseGeneric: m => `${m} minutes done`,
   },
+  sv: {
+    ease: 'sänk tempot tills du kan prata igen, zon 2–3, de närmaste minuterna',
+    drift: n => `pulsen kryper uppåt vid samma effekt – sänk ungefär ${n} W och drick lite vatten`,
+    lowCadLoad: t => `lägre motstånd och trampa snabbare, runt ${t} rpm – skonsammare för knäna`,
+    cadUp: (c, t) => `trampa lite snabbare: från ${c} mot ${t} rpm med lite lättare motstånd`,
+    cadDown: () => 'lite mer motstånd och landa runt 90 rpm för jämnare effekt',
+    smooth: () => 'håll ansträngningen jämn – mjuka, runda tramptag i stället för ryck',
+    roomUp: w => `du har utrymme för lite mer: prova 3 minuter på ungefär ${w} W, sedan lugnt igen`,
+    keepZ2: () => 'behåll det här jämna, lugna tempot – slappna av i axlar och grepp',
+    hold: (w, c) => `håll ungefär ${w} W på ${c} rpm och andas lugnt`,
+    relaxCtl: c => `trainern styr effekten – håll mjukt ${c} rpm och slappna av i överkroppen`,
+    praiseMore: (w, u) => `${w} W är mer än dina vanliga ${u} W`,
+    praiseCad: c => `fin kadens på ${c} rpm`, praiseZ2: () => 'skönt jämnt distanstempo', praiseGeneric: m => `${m} minuter avklarade`,
+  },
 };
 
 async function liveTip(s) {
@@ -412,7 +446,7 @@ async function liveTip(s) {
   const usual = { power: median(hist.map(x => x.avg_power)), hr: median(hist.map(x => x.avg_hr)), cadence: median(hist.map(x => x.avg_cadence)), minutes: median(hist.map(x => x.moving_s / 60)) };
   for (const k in usual) if (usual[k] != null) usual[k] = Math.round(usual[k]);
   const ftp = u.ftp || 200, ctl = s.mode === 'erg' || s.mode === 'hr', minutes = Math.round(s.movingS / 60);
-  const l = LIVE.en, cad = w.cadence ? Math.round(w.cadence) : null;
+  const l = LIVE[u.coach_lang] || LIVE.en, cad = w.cadence ? Math.round(w.cadence) : null;
   const target = Math.max(80, Math.min(92, usual.cadence && usual.cadence >= 80 ? usual.cadence : 85));
   // safety first
   const safety = [];
@@ -443,11 +477,11 @@ async function liveTip(s) {
   const facts = { minutes_ridden: minutes, mode: s.mode, last_10_min: { avg_power_w: w.power, ftp_w: ftp, cadence_rpm: cad, avg_hr: w.hr, max_hr_seen: w.hrMax,
       easy_hr_share: w.easyShare != null ? Math.round(w.easyShare * 100) + '%' : null, hard_hr_share: w.hardShare != null ? Math.round(w.hardShare * 100) + '%' : null },
     usual_rides: usual, praise, focus, safety };
-  const lang = 'English';
+  const lang = u.coach_lang === 'sv' ? 'Swedish (simple, natural Swedish, address the rider as "du")' : 'English';
   try {
     const r = await fetch(ollamaUrl() + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(120000),
       body: JSON.stringify({ model: ollamaModel(), stream: false, keep_alive: '15m', options: { temperature: 0.4, num_ctx: 2048, num_predict: 120 },
-        messages: [{ role: 'system', content: LIVE_SYSTEM.replace('NAME', coachName() === 'Coach' ? 'the coach' : coachName()).replace('LANGUAGE', lang).replace('SV', '') },
+        messages: [{ role: 'system', content: LIVE_SYSTEM.replace('NAME', coachName() === 'Coach' ? 'the coach' : coachName()).replace('LANGUAGE', lang).replace('SV', u.coach_lang === 'sv' ? SV_WORDS + ' Svenskt exempel (andra siffror): Skönt jämnt tempo! Byt till lite lättare motstånd och trampa mot 88 rpm de närmaste tio minuterna.' : '') },
           { role: 'user', content: JSON.stringify(facts) }] }) });
     if (!r.ok) throw new Error('Ollama ' + r.status);
     const j = await r.json();
