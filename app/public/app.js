@@ -410,7 +410,7 @@
   views.ride = arg => {
     const main = $('#main');
     cleanup.push(keepAwake());
-    let lm = null, coach = null, riderEl = null, routeData = null, routeId = null, rider = null, lastDone = 0, lastPinAt = 0, lastOthers = 0, state = null, shown = null, lastNotice;
+    let lm = null, coach = null, riderEl = null, routeData = null, routeId = null, rider = null, lastDone = 0, lastPinAt = 0, lastOthers = 0, state = null, shown = null, lastNotice, lastTip;
     let watch = +arg || null;   // #ride/<bike id>: watch that bike
     const allSess = () => live ? (live.sessions || (live.session ? [live.session] : [])) : [];
     const pickSess = () => { const ss = allSess(); return ss.find(x => x.user.id === me.id) || (watch && ss.find(x => x.bike.id === watch)) || ss[0] || null; };
@@ -588,6 +588,11 @@
         if (lastNotice !== undefined && coach && Date.now() - s.notice.id < 60000) coach.announce(BJCoach.leadHtml({ ...s.notice, name: s.user.name }, s.user.id === me.id, esc));
         lastNotice = s.notice.id;
       } else if (lastNotice === undefined) lastNotice = null;
+      if (s.tip && s.tip.id !== lastTip) {   // the coach's tip every 10 min – only on the rider's own screens
+        if (lastTip !== undefined && coach && s.user.id === me.id && Date.now() - s.tip.id < 120000)
+          coach.announce(`<div class="ctitle">💬 ${esc(me.coach_name || 'Coach')}</div><div class="csub">${esc(s.tip.text)}</div>`, 'tip', 'ping', 14000);
+        lastTip = s.tip.id;
+      } else if (lastTip === undefined) lastTip = null;
       setupMap(s);
       if (j && lm) {
         lm.update(j.distance_m, s.pos, j.covered);
@@ -892,17 +897,23 @@
       sv.querySelector('#sauto').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { strava_auto: e.target.checked } })); };
     } else sv.innerHTML = `<p class="muted">Connect your own Strava account to upload your rides.</p><a class="btn strava" href="/auth/strava">Connect with Strava</a>`;
     const ac = main.querySelector('#aicoach');
-    if (!me.coach_enabled) ac.innerHTML = '<p class="muted">The AI coach is not switched on yet (the admin needs to add a Telegram bot).</p>';
+    const liveTipsRow = `<label class="row" style="cursor:pointer"><input type="checkbox" id="livetips" ${me.live_tips !== 0 ? 'checked' : ''}> Tips from ${esc(me.coach_name || 'the coach')} on screen every 10 minutes while I ride</label>`;
+    const wireLiveTips = () => { const c = ac.querySelector('#livetips'); if (c) c.onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { live_tips: e.target.checked } })); }; };
+    if (!me.coach_enabled) { ac.innerHTML = liveTipsRow + '<p class="muted" style="margin-top:8px">Ride summaries in Telegram are not switched on yet (the admin needs to add a Telegram bot).</p>'; wireLiveTips(); }
     else if (me.telegram_connected) {
       ac.innerHTML = `<div class="set"><div><b>Telegram connected${me.tg_name ? ' (' + esc(me.tg_name) + ')' : ''}</b><div class="muted">After each ride (5 min or more) you get a summary and gentle tips in your own chat</div></div><button class="btn small" id="tgdis">Disconnect</button></div>
         <label class="row" style="margin-top:10px;cursor:pointer"><input type="checkbox" id="coachon" ${me.coach_on ? 'checked' : ''}> Send me a summary after every ride</label>
+        <div style="margin-top:6px">${liveTipsRow}</div>
         <div class="set" style="margin-top:8px"><div><b>Language</b></div><select id="coachlang" class="nice"><option value="en">English</option><option value="sv">Svenska</option></select></div>`;
-      ac.querySelector('#coachlang').value = me.coach_lang || 'en';
+      ac.querySelector('#coachlang').value = me.coach_lang || 'en'; wireLiveTips();
       ac.querySelector('#tgdis').onclick = async () => { if (confirm('Disconnect Telegram?')) { await api('/api/telegram', { method: 'DELETE' }); Object.assign(me, await api('/api/me')); views.profile(); } };
       ac.querySelector('#coachon').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { coach_on: e.target.checked } })); };
       ac.querySelector('#coachlang').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { coach_lang: e.target.value } })); };
     } else {
-      ac.innerHTML = `<p class="muted">Get a summary and gentle, safe tips after each ride, sent to your own Telegram chat (nobody else sees it).</p><button class="btn primary" id="tglink">Connect Telegram</button><p class="muted hidden" id="tghint" style="margin-top:8px">Press <b>Start</b> in Telegram, then come back here.</p>`;
+      ac.innerHTML = `${liveTipsRow}<div class="set" style="margin-top:8px"><div><b>Language</b></div><select id="coachlang" class="nice"><option value="en">English</option><option value="sv">Svenska</option></select></div>
+        <p class="muted" style="margin-top:10px">Get a summary and gentle, safe tips after each ride, sent to your own Telegram chat (nobody else sees it).</p><button class="btn primary" id="tglink">Connect Telegram</button><p class="muted hidden" id="tghint" style="margin-top:8px">Press <b>Start</b> in Telegram, then come back here.</p>`;
+      wireLiveTips(); ac.querySelector('#coachlang').value = me.coach_lang || 'en';
+      ac.querySelector('#coachlang').onchange = async e => { Object.assign(me, await api('/api/me', { method: 'PUT', body: { coach_lang: e.target.value } })); };
       ac.querySelector('#tglink').onclick = async () => {
         const w = window.open('', '_blank');
         try { const r = await api('/api/telegram/link', { method: 'POST' }); if (w) w.location = r.url; else location.href = r.url; ac.querySelector('#tghint').classList.remove('hidden');

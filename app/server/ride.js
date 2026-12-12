@@ -84,9 +84,10 @@ const mapOf = u => { try { return Object.assign({ route: '#2bb3ff', done: '#3ccf
 
 class RideEngine {
   // bikes: rows from the bikes table; getHr(topic): heart rate received over MQTT for a topic
-  constructor({ log, getHr, onEnd, onEmit, sendToUser }) {
+  constructor({ log, getHr, onEnd, onEmit, sendToUser, makeTip }) {
     this.log = log; this.getHr = getHr || (() => null); this.onEnd = onEnd || (() => {});
     this.sendToUser = sendToUser || (() => {});
+    this.makeTip = makeTip || null;   // coach tip every 10 min of riding (aicoach.liveTip)
     this.phone = new Map();      // user id -> latest sensor values sent by that rider's phone (Web Bluetooth)
     this.bridges = new Map();    // url -> Bridge
     this.bikes = [];             // [{ id, name, bridge_url, bridge_key, hr_topic, ... }]
@@ -95,6 +96,7 @@ class RideEngine {
     setInterval(() => this.tick().catch(e => this.log('tick error ' + e.stack)), TICK * 1000);
     setInterval(() => this.flushAll().catch(e => this.log('flush error ' + e.message)), 10000);
     setInterval(() => { for (const s of [...this.sessions.values()]) this.checkLead(s).catch(e => this.log('lead check ' + e.message)); }, 20000);
+    setInterval(() => { for (const s of [...this.sessions.values()]) this.checkTip(s); }, 30000);
   }
 
   // ----- bikes & bridges
@@ -237,6 +239,16 @@ class RideEngine {
     this.emit();
   }
 
+  // every 10 minutes of riding the coach looks at the last 10 minutes and gives one short tip (worded by the local LLM)
+  checkTip(s) {
+    if (!this.makeTip || s.tipBusy) return;
+    if (s.nextTipAt == null) s.nextTipAt = Math.max(600, Math.ceil((s.movingS + 1) / 600) * 600);   // also after a restart: wait for the next full 10 min
+    if (s.movingS < s.nextTipAt) return;
+    s.nextTipAt += 600; s.tipBusy = true;
+    this.makeTip(s).then(t => { if (t && t.text && this.sessions.get(s.bike.id) === s) { s.tip = { id: Date.now(), text: t.text }; this.log(`ride ${s.rideId}: coach tip (${t.source})`); this.emit(); } })
+      .catch(e => this.log('coach tip ' + e.message)).finally(() => { s.tipBusy = false; });
+  }
+
   coveredNow(s) { return mergeSegs(s.covered.concat([[s.segStart, s.dist]])); }
 
   async stop(reason = 'user', sess = null) {
@@ -262,7 +274,7 @@ class RideEngine {
     const pos = s.route ? routes.at(s.route, s.dist) : null;
     return {
       user: { id: s.user.id, name: s.user.name, avatar: s.user.avatar, map: mapOf(s.user) }, bike: { id: s.bike.id, name: s.bike.name },
-      notice: s.notice || null,
+      notice: s.notice || null, tip: s.tip || null,
       ride_id: s.rideId, mode: s.mode, target: s.target,
       started_at: s.startedAt, moving_s: Math.round(s.movingS), ride_km: s.rideDist / 1000,
       power: s.power, hr: s.hr, hr_source: s.hrSrc, cadence: s.cadence, speed_kmh: s.v * 3.6,

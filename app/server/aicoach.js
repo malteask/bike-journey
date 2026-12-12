@@ -22,6 +22,7 @@ async function ensureColumns() {
   await db.q('ALTER TABLE users ADD COLUMN IF NOT EXISTS tg_link_exp BIGINT NULL');
   await db.q('ALTER TABLE users ADD COLUMN IF NOT EXISTS coach_on TINYINT NOT NULL DEFAULT 1');
   await db.q("ALTER TABLE users ADD COLUMN IF NOT EXISTS coach_lang VARCHAR(8) NOT NULL DEFAULT 'en'");
+  await db.q('ALTER TABLE users ADD COLUMN IF NOT EXISTS live_tips TINYINT NOT NULL DEFAULT 1');   // short tips on screen every 10 min during a ride
   await db.q('ALTER TABLE rides ADD COLUMN IF NOT EXISTS coach_text TEXT NULL');
   await db.q('ALTER TABLE rides ADD COLUMN IF NOT EXISTS coach_status VARCHAR(255) NULL');
 }
@@ -379,9 +380,125 @@ async function afterRide(rideId, { force = false } = {}) {
   }
 }
 
+// ---------------- live tips during a ride (every 10 min, shown on the rider's screen)
+// Same idea as the ride summary: the numbers pick ONE thing (safety first), the LLM only words it, rules are the fallback.
+const LIVE_SYSTEM = `You are NAME, a cheerful, kind and careful indoor-cycling coach for a family of hobby riders (all ages, not athletes).
+The rider is ON THE BIKE right now; your words are shown on their screen for a few seconds. You get the facts of their last 10 minutes and their usual riding, as JSON.
+Write 1-2 short sentences, at most 30 words in total, plain text, no markdown, no emoji, no greeting, no name.
+Rules:
+- If "praise" is set, start with a few words of it (in your own words).
+- Then give the tip in "focus": exactly that one, keep its numbers, say it as a friendly, concrete instruction for the next minutes.
+- If "safety" is not empty, health comes first: tell them to ease off, never suggest anything harder.
+- Never "go all out", never "no pain no gain", never riding through pain. Do not invent numbers. No medical diagnoses.
+- Write natural, complete sentences in your own words (capital letter, full stop) - do not just copy the JSON text.
+Example (other numbers): Great rhythm so far! Shift to a slightly lighter gear and spin towards 88 rpm for the next ten minutes.
+- Write in LANGUAGE.SV`;
+
+const LIVE = {
+  en: {
+    ease: 'ease off until you can talk again, zone 2–3, for the next few minutes',
+    drift: n => `your heart rate is creeping up at the same power – ease off about ${n} W and take a sip of water`,
+    lowCadLoad: t => `less resistance and spin faster, around ${t} rpm – easier on the knees`,
+    cadUp: (c, t) => `spin a little faster: from ${c} towards ${t} rpm with a slightly lighter gear`,
+    cadDown: () => 'a touch more resistance and settle around 90 rpm for steadier power',
+    smooth: () => 'keep the effort even – smooth, round pedal strokes instead of surges',
+    roomUp: w => `you have room for a little more: try 3 minutes at about ${w} W, then easy again`,
+    keepZ2: () => 'keep this steady, easy pace – relax your shoulders and grip',
+    hold: (w, c) => `hold about ${w} W at ${c} rpm and keep breathing calmly`,
+    relaxCtl: c => `the trainer sets the power – keep a smooth ${c} rpm and relax your upper body`,
+    praiseMore: (w, u) => `${w} W is more than your usual ${u} W`,
+    praiseCad: c => `great cadence at ${c} rpm`, praiseZ2: () => 'nice steady endurance pace', praiseGeneric: m => `${m} minutes done`,
+  },
+  sv: {
+    ease: 'sänk tempot tills du kan prata igen, zon 2–3, de närmaste minuterna',
+    drift: n => `pulsen kryper uppåt vid samma effekt – sänk ungefär ${n} W och drick lite vatten`,
+    lowCadLoad: t => `lägre motstånd och trampa snabbare, runt ${t} rpm – skonsammare för knäna`,
+    cadUp: (c, t) => `trampa lite snabbare: från ${c} mot ${t} rpm med lite lättare motstånd`,
+    cadDown: () => 'lite mer motstånd och landa runt 90 rpm för jämnare effekt',
+    smooth: () => 'håll ansträngningen jämn – mjuka, runda tramptag i stället för ryck',
+    roomUp: w => `du har utrymme för lite mer: prova 3 minuter på ungefär ${w} W, sedan lugnt igen`,
+    keepZ2: () => 'behåll det här jämna, lugna tempot – slappna av i axlar och grepp',
+    hold: (w, c) => `håll ungefär ${w} W på ${c} rpm och andas lugnt`,
+    relaxCtl: c => `trainern styr effekten – håll mjukt ${c} rpm och slappna av i överkroppen`,
+    praiseMore: (w, u) => `${w} W är mer än dina vanliga ${u} W`,
+    praiseCad: c => `fin kadens på ${c} rpm`, praiseZ2: () => 'skönt jämnt distanstempo', praiseGeneric: m => `${m} minuter avklarade`,
+  },
+};
+
+async function liveTip(s) {
+  const u = await db.one('SELECT id, name, ftp, max_hr, coach_lang, live_tips FROM users WHERE id=?', [s.user.id]);
+  if (!u || u.live_tips === 0) return null;
+  const rows = await db.q('SELECT t, power, hr, cadence FROM samples WHERE ride_id=? AND t > ? ORDER BY t', [s.rideId, Math.round(s.t) - 600]);
+  const mov = rows.filter(r => (r.power || 0) > 0 || (r.cadence || 0) > 0);
+  if (mov.length < 180) return null;   // need a few minutes of actual riding
+  const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  const P = mov.map(r => r.power || 0), C = mov.map(r => r.cadence).filter(x => x > 0), H = mov.map(r => r.hr).filter(x => x > 30);
+  const w = { power: Math.round(avg(P)), cadence: median(C), hr: H.length ? Math.round(avg(H)) : null, hrMax: H.length ? Math.max(...H) : null };
+  const sd = Math.sqrt(avg(P.map(x => (x - w.power) ** 2)) || 0); w.cv = w.power ? sd / w.power : 0;
+  const zones = [0, 0, 0, 0, 0]; for (const h of H) { const f = h / u.max_hr; zones[f < 0.6 ? 0 : f < 0.7 ? 1 : f < 0.8 ? 2 : f < 0.9 ? 3 : 4]++; }
+  const zs = i => H.length ? zones.slice(i[0], i[1]).reduce((x, y) => x + y, 0) / H.length : null;
+  w.easyShare = zs([0, 2]); w.hardShare = zs([3, 5]);
+  const half = Math.floor(mov.length / 2), a1 = mov.slice(0, half), a2 = mov.slice(half);
+  const ratio = arr => { const p = avg(arr.map(r => r.power || 0)), h = avg(arr.map(r => r.hr).filter(x => x > 30)); return p > 30 && h ? h / p : null; };
+  const r1 = ratio(a1), r2 = ratio(a2); w.drift = r1 && r2 ? r2 / r1 - 1 : null;
+  const hist = await db.q(`SELECT moving_s, avg_power, avg_hr, avg_cadence FROM rides WHERE user_id=? AND id<>? AND ended_at IS NOT NULL AND moving_s >= 600
+    AND started_at >= DATE_SUB(NOW(), INTERVAL 42 DAY) ORDER BY started_at DESC LIMIT 15`, [u.id, s.rideId]);
+  const usual = { power: median(hist.map(x => x.avg_power)), hr: median(hist.map(x => x.avg_hr)), cadence: median(hist.map(x => x.avg_cadence)), minutes: median(hist.map(x => x.moving_s / 60)) };
+  for (const k in usual) if (usual[k] != null) usual[k] = Math.round(usual[k]);
+  const ftp = u.ftp || 200, ctl = s.mode === 'erg' || s.mode === 'hr', minutes = Math.round(s.movingS / 60);
+  const l = LIVE[u.coach_lang] || LIVE.en, cad = w.cadence ? Math.round(w.cadence) : null;
+  const target = Math.max(80, Math.min(92, usual.cadence && usual.cadence >= 80 ? usual.cadence : 85));
+  // safety first
+  const safety = [];
+  if (w.hrMax && w.hrMax >= u.max_hr * 0.97) safety.push(`heart rate reached ${w.hrMax} bpm, close to the rider's max ${u.max_hr}`);
+  if (w.hardShare != null && w.hardShare > 0.4) safety.push(`${Math.round(w.hardShare * 100)}% of the last 10 minutes in heart-rate zone 4-5`);
+  if (cad && cad < 65 && w.power > ftp * 0.6) safety.push(`low cadence (${cad} rpm) against high resistance`);
+  if (w.drift != null && w.drift > 0.08 && w.hr > u.max_hr * 0.75) safety.push(`heart rate rose ${Math.round(w.drift * 100)}% at the same power`);
+  let focus;
+  if (safety.length && cad && cad < 65 && w.power > ftp * 0.6) focus = l.lowCadLoad(target);
+  else if (w.drift != null && w.drift > 0.08 && w.hr > u.max_hr * 0.75) focus = l.drift(Math.max(10, Math.round(w.power * 0.1 / 5) * 5));
+  else if (safety.length) focus = l.ease;
+  else if (cad && cad < 75) focus = l.cadUp(cad, target);
+  else if (cad && cad > 100) focus = l.cadDown();
+  else if (!ctl && w.cv > 0.35) focus = l.smooth();
+  else if (!ctl && w.easyShare != null && w.easyShare > 0.85 && w.power < ftp * 0.55 && minutes < (usual.minutes || 60) * 0.8) focus = l.roomUp(Math.round(ftp * 0.75 / 5) * 5);
+  else if (w.easyShare != null && w.easyShare >= 0.6) focus = l.keepZ2();
+  else if (ctl) focus = l.relaxCtl(cad || target);
+  else focus = l.hold(w.power, cad || target);
+  let praise = null;
+  if (!safety.length) {
+    if (usual.power && w.power > usual.power * 1.05 && (!usual.hr || !w.hr || w.hr <= usual.hr + 3)) praise = l.praiseMore(w.power, usual.power);
+    else if (cad && cad >= 80 && cad <= 95) praise = l.praiseCad(cad);
+    else if (w.easyShare != null && w.easyShare >= 0.6) praise = l.praiseZ2();
+    else praise = l.praiseGeneric(minutes);
+  }
+  const rule = ((praise ? praise[0].toUpperCase() + praise.slice(1) + '. ' : '') + focus[0].toUpperCase() + focus.slice(1) + '.').replace(/\.\.$/, '.');
+  if (!ollamaUrl()) return { text: rule, source: 'rules' };
+  const facts = { minutes_ridden: minutes, mode: s.mode, last_10_min: { avg_power_w: w.power, ftp_w: ftp, cadence_rpm: cad, avg_hr: w.hr, max_hr_seen: w.hrMax,
+      easy_hr_share: w.easyShare != null ? Math.round(w.easyShare * 100) + '%' : null, hard_hr_share: w.hardShare != null ? Math.round(w.hardShare * 100) + '%' : null },
+    usual_rides: usual, praise, focus, safety };
+  const lang = u.coach_lang === 'sv' ? 'Swedish (simple, natural Swedish, address the rider as "du")' : 'English';
+  try {
+    const r = await fetch(ollamaUrl() + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(120000),
+      body: JSON.stringify({ model: ollamaModel(), stream: false, keep_alive: '15m', options: { temperature: 0.4, num_ctx: 2048, num_predict: 120 },
+        messages: [{ role: 'system', content: LIVE_SYSTEM.replace('NAME', coachName() === 'Coach' ? 'the coach' : coachName()).replace('LANGUAGE', lang).replace('SV', u.coach_lang === 'sv' ? SV_WORDS + ' Svenskt exempel (andra siffror): Skönt jämnt tempo! Byt till lite lättare motstånd och trampa mot 88 rpm de närmaste tio minuterna.' : '') },
+          { role: 'user', content: JSON.stringify(facts) }] }) });
+    if (!r.ok) throw new Error('Ollama ' + r.status);
+    const j = await r.json();
+    let text = String((j.message && j.message.content) || '').replace(/<think>[\s\S]*?<\/think>/g, '').replace(/[*#_`"]/g, '').replace(/\s+/g, ' ').trim();
+    if (text.length < 15 || text.length > 260) throw new Error('answer length ' + text.length);
+    if (/all out|no pain|push through (the )?pain|ignore (the )?pain|kör slut på dig/i.test(text)) throw new Error('unsafe wording');
+    if (safety.length && /(go harder|push harder|harder|more (power|resistance|effort|watts)|increase (the |your )?(power|resistance|effort|watts|intensity)|öka (effekten|motståndet|ansträngningen|tempot)|mer (effekt|motstånd)|hårdare)/i.test(text)) throw new Error('pushes despite a safety flag');
+    const lazy = x => x && text.toLowerCase().includes(x.toLowerCase().slice(0, 40));
+    if (lazy(focus) && (!praise || lazy(praise)) && !/[.!?]/.test(text.slice(0, -1))) throw new Error('copied the facts');
+    text = text[0].toUpperCase() + text.slice(1); if (!/[.!?]$/.test(text)) text += '.';
+    return { text, source: 'llm' };
+  } catch (e) { log(`ai coach: live tip for ride ${s.rideId}: ${e.message} – rule-based`); return { text: rule, source: 'rules' }; }
+}
+
 function start(logger) {
   log = logger || log;
   if (enabled()) pollLoop();
 }
 
-module.exports = { qaAnswer, trainingContext, ensureColumns, start, enabled, linkUrl, unlink, afterRide, compose, analyse, getBotName };
+module.exports = { liveTip, coachName, qaAnswer, trainingContext, ensureColumns, start, enabled, linkUrl, unlink, afterRide, compose, analyse, getBotName };

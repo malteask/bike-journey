@@ -37,7 +37,7 @@
   const clock = s => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
   const ZCOL = ['#8aa4b8', '#3ccf7a', '#ffc23d', '#ff8a3d', '#ff4d4d'];
   const root = document.getElementById('root');
-  let mode = null, lm = null, coach = null, route = null, rider, lastDone = 0, maxHr = 190, lastNotice;
+  let mode = null, lm = null, coach = null, route = null, rider, lastDone = 0, maxHr = 190, lastNotice, lastTip;
 
   async function idle() {
     if (mode === 'idle') return; mode = 'idle';
@@ -102,6 +102,10 @@
       if (lastNotice !== undefined && coach && Date.now() - s.notice.id < 60000) coach.announce(BJCoach.leadHtml({ ...s.notice, name: s.user.name }, false, esc));
       lastNotice = s.notice.id;
     } else if (lastNotice === undefined) lastNotice = null;
+    if (s.tip && s.tip.id !== lastTip) {   // the coach's tip every 10 min
+      if (lastTip !== undefined && coach && Date.now() - s.tip.id < 120000) coach.announce(`<div class="ctitle">💬 Coach</div><div class="csub">${esc(s.tip.text)}</div>`, 'tip', 'ping', 14000);
+      lastTip = s.tip.id;
+    } else if (lastTip === undefined) lastTip = null;
     if (route.points && Date.now() - lastDone > 1000) { lastDone = Date.now(); strip(j.distance_m, s.grade); }
   }
   function strip(d, grade) {

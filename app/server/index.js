@@ -55,6 +55,7 @@ async function main() {
   const userSockets = new Map();   // user id -> open WebSockets (to send trainer commands to a phone acting as the bridge)
   const engine = new RideEngine({
     log, getHr: topic => ha.getHr(topic),
+    makeTip: s => aicoach.liveTip(s),
     sendToUser: (uid, msg) => { for (const w of userSockets.get(uid) || []) if (w.readyState === 1) w.send(JSON.stringify(msg)); },
     onEnd: async s => {
       try { const u = await db.one('SELECT strava_refresh, strava_auto FROM users WHERE id=?', [s.user.id]);
@@ -225,7 +226,7 @@ async function main() {
 
   // ---------- API
   app.get('/api/me', auth, wrap(async (req, res) => res.json({ ...publicUser(req.user),
-    fav_bike: ((await db.one('SELECT bike_id FROM rides WHERE user_id=? AND bike_id IS NOT NULL ORDER BY id DESC LIMIT 1', [req.user.id])) || {}).bike_id || null,   /* last bike = favourite */ auth_mode: AUTH_MODE, cast_enabled: !!castEnabled, cast_fav: userCast(req.user) || castDefault(), strava_enabled: strava.enabled(), coach_enabled: aicoach.enabled(), is_admin: isAdmin(req.user), ws_token: wsToken(req.user.id), avatar_types: AVATAR_TYPES, colors: COLORS, tv_url: `${BASE}/tv?key=${TV_KEY}` })));
+    fav_bike: ((await db.one('SELECT bike_id FROM rides WHERE user_id=? AND bike_id IS NOT NULL ORDER BY id DESC LIMIT 1', [req.user.id])) || {}).bike_id || null,   /* last bike = favourite */ auth_mode: AUTH_MODE, cast_enabled: !!castEnabled, cast_fav: userCast(req.user) || castDefault(), strava_enabled: strava.enabled(), coach_enabled: aicoach.enabled(), coach_name: aicoach.coachName(), is_admin: isAdmin(req.user), ws_token: wsToken(req.user.id), avatar_types: AVATAR_TYPES, colors: COLORS, tv_url: `${BASE}/tv?key=${TV_KEY}` })));
   app.put('/api/me', auth, wrap(async (req, res) => {
     const b = req.body, u = req.user;
     const av = b.avatar && AVATAR_TYPES.includes(b.avatar.type) ? JSON.stringify({
@@ -239,6 +240,7 @@ async function main() {
       ['auto', 'ant', 'ble'].includes(b.hr_source) ? b.hr_source : u.hr_source, num(b.hill_feel, u.hill_feel, 0, 100), u.id]);
     if (b.strava_auto !== undefined) await db.q('UPDATE users SET strava_auto=? WHERE id=?', [b.strava_auto ? 1 : 0, u.id]);
     if (b.coach_on !== undefined) await db.q('UPDATE users SET coach_on=? WHERE id=?', [b.coach_on ? 1 : 0, u.id]);
+    if (b.live_tips !== undefined) await db.q('UPDATE users SET live_tips=? WHERE id=?', [b.live_tips ? 1 : 0, u.id]);
     if (['en', 'sv'].includes(b.coach_lang)) await db.q('UPDATE users SET coach_lang=? WHERE id=?', [b.coach_lang, u.id]);
     if (b.map_colors) {
       const m = b.map_colors, cur = publicUser(u).map_colors, n = (v, d, lo, hi) => isFinite(+v) ? Math.max(lo, Math.min(hi, +v)) : d;
