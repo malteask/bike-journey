@@ -26,7 +26,18 @@ function hav(a, b) {
   return 2 * R * Math.asin(Math.sqrt(s));
 }
 
+// Nominatim usage policy: max 1 request per second, cache results, no flood of auto-complete requests
+const geoCache = new Map(); let geoLast = Promise.resolve(), geoAt = 0;
 async function geocode(text) {
+  const k = text.trim().toLowerCase(); if (!k) return [];
+  const hit = geoCache.get(k); if (hit && Date.now() - hit.t < 7 * 864e5) return hit.v;
+  const turn = geoLast.then(async () => { const wait = geoAt + 1100 - Date.now(); if (wait > 0) await new Promise(r => setTimeout(r, wait)); geoAt = Date.now(); });
+  geoLast = turn.catch(() => {}); await turn;
+  const v = await geocodeNow(text);
+  geoCache.set(k, { t: Date.now(), v }); if (geoCache.size > 500) geoCache.delete(geoCache.keys().next().value);
+  return v;
+}
+async function geocodeNow(text) {
   const u = 'https://nominatim.openstreetmap.org/search?format=json&limit=6&addressdetails=1&q=' + encodeURIComponent(text);
   const r = await fetch(u, { headers: { 'User-Agent': UA, 'Accept-Language': 'sv,en' } });
   if (!r.ok) throw new Error('Geocoding failed: ' + r.status);

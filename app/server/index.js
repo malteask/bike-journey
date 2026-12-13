@@ -560,6 +560,40 @@ async function main() {
     res.json(rows.map(r => ({ ...r, avatar: parseUser(r).avatar })));
   }));
 
+  // ---------- map tiles through a local cache: every device asks this server, OpenStreetMap only sees one request per tile
+  // (tile usage policy: cache, max 2 parallel downloads, a clear User-Agent). TILE_URL can point at another provider.
+  const TILE_DIR = env('TILE_CACHE', path.join(__dirname, '../tilecache'));
+  const TILE_URL = () => env('TILE_URL', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+  const TILE_TTL = 30 * 864e5, tileWait = [], tileJobs = new Map(); let tileActive = 0;
+  const tileSlot = () => new Promise(r => { if (tileActive < 2) { tileActive++; r(); } else tileWait.push(r); });
+  const tileFree = () => { const n = tileWait.shift(); if (n) n(); else tileActive--; };
+  const fsp = require('fs').promises;
+  app.get('/tiles/:z/:x/:y.png', wrap(async (req, res) => {
+    const z = +req.params.z, x = +req.params.x, y = +req.params.y;
+    if (![z, x, y].every(Number.isInteger) || z < 0 || z > 19 || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) return res.status(404).end();
+    const file = path.join(TILE_DIR, String(z), String(x), y + '.png');
+    let st = null; try { st = await fsp.stat(file); } catch {}
+    const send = () => res.set('Cache-Control', 'public, max-age=604800').type('png').sendFile(file);
+    if (st && Date.now() - st.mtimeMs < TILE_TTL) return send();
+    const key = `${z}/${x}/${y}`;
+    let job = tileJobs.get(key);
+    if (!job) {
+      job = (async () => {
+        await tileSlot();
+        try {
+          const r = await fetch(TILE_URL().replace('{z}', z).replace('{x}', x).replace('{y}', y), { headers: { 'User-Agent': 'BikeJourney/1.0 (self-hosted tile cache)' }, signal: AbortSignal.timeout(20000) });
+          if (!r.ok) throw new Error('tile ' + r.status);
+          const buf = Buffer.from(await r.arrayBuffer());
+          await fsp.mkdir(path.dirname(file), { recursive: true });
+          await fsp.writeFile(file + '.tmp', buf); await fsp.rename(file + '.tmp', file);
+        } finally { tileFree(); }
+      })().finally(() => tileJobs.delete(key));
+      tileJobs.set(key, job);
+    }
+    try { await job; return send(); }
+    catch (e) { if (st) return send(); if (!/tile 404/.test(e.message)) log('tile ' + key + ': ' + e.message); return res.status(502).end(); }   // stale tile beats no tile
+  }));
+
   // ---------- static
   app.use('/vendor/leaflet', express.static(path.join(__dirname, '../node_modules/leaflet/dist')));
   app.use('/vendor/maplibre', express.static(path.join(__dirname, '../node_modules/maplibre-gl/dist')));

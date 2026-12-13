@@ -30,6 +30,9 @@ services:
     env_file: .env
     environment:
       DB_HOST: 127.0.0.1
+      TILE_CACHE: /tilecache
+    volumes:
+      - ./data/tiles:/tilecache        # map tiles cached locally (chown 1000:1000 ./data/tiles)
     depends_on:
       db:
         condition: service_healthy

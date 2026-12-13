@@ -158,8 +158,9 @@ content: >
 
 ## Data sources and credits
 
-- Map tiles © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (please respect the
-  [tile usage policy](https://operations.osmfoundation.org/policies/tiles/) – for heavy use, host your own tiles).
+- Map tiles © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. The app caches tiles on the server
+  (`TILE_CACHE`), so the tile server sees each tile only once; please respect the
+  [tile usage policy](https://operations.osmfoundation.org/policies/tiles/) – for heavy use, set `TILE_URL` to another provider.
 - Routing: [BRouter](https://github.com/abrensch/brouter) (MIT). Geocoding: [Nominatim](https://nominatim.org/).
 - Elevation: EU-DEM 25 m via [OpenTopoData](https://www.opentopodata.org/), Copernicus 90 m via
   [Open-Meteo](https://open-meteo.com/). Weather: Open-Meteo.

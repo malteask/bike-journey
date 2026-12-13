@@ -11,7 +11,7 @@
   const PWZ = ['Z1 Recovery', 'Z2 Endurance', 'Z3 Tempo', 'Z4 Threshold', 'Z5 VO2max', 'Z6 Anaerobic', 'Z7 Sprint'];
   const ZCOL = ['#8aa4b8', '#3ccf7a', '#ffc23d', '#ff8a3d', '#ff4d4d', '#d14dff', '#8b5cff'];
   const MODES = { sim: 'Hills', erg: 'Fixed power', hr: 'Heart rate', free: 'Free ride' };
-  const tiles = map => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap', className: 'darktiles' }).addTo(map);
+  const tiles = map => L.tileLayer('/tiles/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap', className: 'darktiles' }).addTo(map);
   // keep the rider below the HUD: centre the map a bit above the rider
   const follow = (map, ll, frac = 0.18) => { const p = map.project(ll).subtract([0, map.getSize().y * frac]); map.panTo(map.unproject(p), { animate: true, duration: 0.25 }); };
 
@@ -719,13 +719,13 @@
           const nxt = box.querySelector(`input[data-i="${i + 1}"]`); if (nxt && !wps[i + 1].lat) nxt.focus(); };
         const hl = () => sr.querySelectorAll('[data-k]').forEach((d, k) => { d.classList.toggle('sel', k === sel); if (k === sel) { const pad = 6, top = d.offsetTop - pad, bot = d.offsetTop + d.offsetHeight + pad;
           if (top < sr.scrollTop) sr.scrollTop = top; else if (bot > sr.scrollTop + sr.clientHeight) sr.scrollTop = bot - sr.clientHeight; } });
-        inp.oninput = () => { wps[i].lat = null; clearTimeout(t); t = setTimeout(async () => {
+        inp.oninput = () => { wps[i].lat = null; clearTimeout(t); t = setTimeout(async () => {   // waits until typing pauses (Nominatim: no search-as-you-type floods)
           if (inp.value.length < 3) return sr.classList.add('hidden');
           res = await api('/api/geocode?q=' + encodeURIComponent(inp.value)); sel = res.length ? 0 : -1;
           sr.innerHTML = res.map((r, k) => `<div data-k="${k}"><b>${esc(r.label)}</b><br><span class="muted">${esc(r.name)}</span></div>`).join('') || '<div class="muted">No match</div>';
           sr.classList.remove('hidden'); hl();
           sr.querySelectorAll('[data-k]').forEach(d => d.onmousedown = e => { e.preventDefault(); pick(+d.dataset.k); });
-        }, 400); };
+        }, 800); };
         inp.onkeydown = e => {
           if (sr.classList.contains('hidden') || !res.length) return;
           if (e.key === 'ArrowDown') { sel = Math.min(res.length - 1, sel + 1); hl(); e.preventDefault(); }

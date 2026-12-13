@@ -3,7 +3,7 @@
 (function () {
   const STYLE = {
     version: 8,
-    sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap' } },
+    sources: { osm: { type: 'raster', tiles: [location.origin + '/tiles/{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap' } },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#0b1418' } },
       { id: 'osm', type: 'raster', source: 'osm', paint: { 'raster-saturation': -0.55, 'raster-brightness-max': 0.42, 'raster-contrast': 0.12, 'raster-fade-duration': 150 } },
